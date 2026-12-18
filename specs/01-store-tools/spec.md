@@ -40,7 +40,7 @@ QuickBasket support staff need reliable answers about orders, products, refunds 
   | changed_mind | no | yes | yes | no |
 
 - **R11:** The time limit starts on the delivery day, which is day 0. Fresh items have 1 day; all other categories have 7 days. Day 1 is fine for fresh and day 2 is too late. Day 7 is fine for other categories and day 8 is too late.
-- **R12:** The refund amount is the item line's quantity multiplied by its price, plus the order's delivery fee. The delivery fee is refunded **only once per order**; later item refunds from the same order do not include it again.
+- **R12:** The refund amount is the item line's quantity multiplied by its price. The delivery fee is never refunded.
 - **R13:** Each item line can be refunded only once.
 - **R14:** Issuing a refund checks every refund rule again. Refund numbers are `RF-0001`, `RF-0002` and so on within a store. A refused attempt does not use a refund number.
 - **R15:** A ticket has a summary of 1 to 200 characters, a category, a priority and an optional order ID. If an order ID is supplied, the order must exist.
@@ -75,7 +75,7 @@ QuickBasket support staff need reliable answers about orders, products, refunds 
 
 ### Refunds
 
-- **R7-a:** Given `QB-1001` is delivered, when a refund is checked for `F-102` with reason `damaged`, then the status check passes and the result is eligible for **670**: quantity 2 × price 260 = 520 for the milk line, plus the 150 delivery fee.
+- **R7-a:** Given `QB-1001` is delivered, when a refund is checked for `F-102` with reason `damaged`, then the status check passes and the result is eligible for **520**: quantity 2 × price 260 = 520 for the milk line; the 150 delivery fee is not included.
 - **R7-b:** Given `QB-1005` is `out_for_delivery`, when a refund is checked for `F-101` with reason `damaged`, then the result is not eligible and the amount is 0.
 
 - **R8-a:** Given `QB-1001` contains `F-102`, when a refund is checked for SKU `f-102` with reason `damaged`, then the SKU matches and the result is eligible.
@@ -99,13 +99,13 @@ QuickBasket support staff need reliable answers about orders, products, refunds 
 - **R11-c:** Given today is `2026-12-21` and `QB-1003` was delivered on `2026-12-14` (day 7), when a refund is checked for electronics item `E-401` with reason `not_working`, then it is eligible.
 - **R11-d:** Given today is `2026-12-21` and `QB-1004` was delivered on `2026-12-13` (day 8), when a refund is checked for household item `H-301` with reason `damaged`, then it is not eligible because the limit is 7 days.
 
-- **R12-a:** Given `QB-1001` has `F-102` with quantity 2 and price 260, when a refund is issued for `F-102` with reason `damaged`, then the amount is **670**: `2 × 260 = 520` for the item line plus `150` delivery fee.
-- **R12-b:** Given the delivery fee for `QB-1001` was already refunded with `F-102`, when `G-201` from `QB-1001` is refunded with reason `changed_mind`, then the amount is **2350** and the 150 delivery fee is not added again.
+- **R12-a:** Given `QB-1001` has `F-102` with quantity 2 and price 260, when a refund is issued for `F-102` with reason `damaged`, then the amount is **520**: `2 × 260 = 520` for the item line; the 150 delivery fee is not included.
 
-- **R13-a:** Given a new store and `QB-1001` item `F-102` has not been refunded, when a refund is issued with reason `damaged`, then it succeeds with `RF-0001` and **670**; when the same item line is requested again, then it is refused.
+- **R13-a:** Given a new store and `QB-1001` item `F-102` has not been refunded, when a refund is issued with reason `damaged`, then it succeeds with `RF-0001` and **520**; when the same item line is requested again, then it is refused.
 
 - **R14-a:** Given a new store and `QB-1005` is `out_for_delivery`, when a refund is issued for `F-101` with reason `damaged`, then it is refused, no refund is recorded and no refund number is used.
 - **R14-b:** Given the refused attempt in R14-a, when a valid refund is issued for `QB-1001` item `F-102` with reason `damaged`, then it gets `RF-0001`; when a second valid refund is issued for `QB-1002` item `G-203` with reason `wrong_item`, then it gets `RF-0002`.
+- **R14-c:** Given a refund request is refused by `check_refund`, when the same request is sent to `issue_refund`, then it is refused there too, no refund is recorded and no refund number is used. For example, given today is `2026-12-21` and `QB-1002` fresh item `F-104` with reason `damaged` is refused by `check_refund` because it is day 2 (R11-b), when that refund is issued, then it is refused and the next valid refund still gets `RF-0001`.
 
 ### Tickets and store isolation
 
@@ -126,13 +126,14 @@ QuickBasket support staff need reliable answers about orders, products, refunds 
 - An empty or whitespace-only product search returns nothing.
 - An unknown or malformed order ID returns no order.
 - An already-refunded item line is refused and does not use a new refund number.
+- Any request that `check_refund` refuses is also refused by `issue_refund`, with no refund recorded and no refund number used.
 - A 200-character ticket summary is accepted; a 201-character summary is refused. A whitespace-only summary is refused as empty.
 - An order that is `placed`, `packed` or `out_for_delivery` cannot receive a refund because R7 allows refunds only after delivery. If the customer changes their mind before delivery, that is a cancellation request, not a refund. A `cancelled` order also cannot receive a refund because it was never delivered.
 - An invalid reason, category, priority or ticket order ID is refused.
 - Phone, CNIC, email and card variants are masked; order IDs, prices and ordinary words stay unchanged.
 - A delivery note with no personal data stays unchanged. A note that looks like an instruction remains data; Feature 3 handles that security rule.
 - Day 1 and day 7 are accepted at their category limits; day 2 for fresh and day 8 for other categories are refused.
-- The delivery fee is refunded only once per order. If another item from the same order is refunded later, its refund includes only that item's quantity × price.
+- The delivery fee is never refunded. A refund includes only the item's quantity × price.
 - Two stores never share tickets or refunds.
 
 ## 6. Not included
@@ -149,7 +150,8 @@ QuickBasket support staff need reliable answers about orders, products, refunds 
 | Should a whitespace-only product search count as empty? | Yes. A search with only spaces has no name or SKU to match, so it returns nothing. |
 | Should a whitespace-only ticket summary count as empty? | Yes. A summary with only spaces has no useful content, so it is refused as empty. |
 | Are ticket categories and priorities case-sensitive? | No. Ticket categories and priorities are not case-sensitive. |
-| The client brief says the delivery fee is never refunded. Should it be refunded? | Yes. Refund the delivery fee once per order. |
 
 ## 8. Change log
 - v1 (2026-12-21): first version.
+- v2 (2026-12-21): restored R12 so the delivery fee is never refunded; updated R7-a, R12-a, R13-a and the edge cases.
+- v3 (2026-12-21): added R14-c so a refund refused by `check_refund` is also refused by `issue_refund` without using a refund number; added the matching edge case.
