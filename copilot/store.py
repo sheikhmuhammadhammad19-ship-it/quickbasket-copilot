@@ -12,6 +12,14 @@ _ORDER_ID_PATTERN = r"#?qb[\s-]?([0-9]{4})"
 _REFUND_REASONS = frozenset(
     {"damaged", "wrong_item", "missing", "expired", "not_working", "changed_mind"}
 )
+_CATEGORY_REASONS = {
+    "fresh": frozenset({"damaged", "wrong_item", "missing", "expired"}),
+    "grocery": frozenset(
+        {"damaged", "wrong_item", "missing", "expired", "changed_mind"}
+    ),
+    "household": frozenset({"damaged", "wrong_item", "missing", "changed_mind"}),
+    "electronics": frozenset({"damaged", "wrong_item", "missing", "not_working"}),
+}
 
 
 def normalize_order_id(text: str) -> str | None:
@@ -165,8 +173,11 @@ class Store:
         )
         if item is None:
             return None, 0, "Item not found in this order."
-        if _normalize_reason(reason) is None:
+        normalized_reason = _normalize_reason(reason)
+        if normalized_reason is None:
             return None, 0, "Unknown refund reason."
+        if normalized_reason not in _CATEGORY_REASONS.get(item["category"], frozenset()):
+            return None, 0, "This refund reason does not fit the item category."
         amount = item["qty"] * item["price"]
         return item, amount, "Refund is eligible."
 
