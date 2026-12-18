@@ -74,6 +74,9 @@ class Store:
 
             today = store_today()
         self.today = today
+        self.refunds: list[dict] = []
+        self.refunded_lines: set[tuple[str, str]] = set()
+        self.next_refund = 1
         base = Path(data_dir)
 
         self.products: list[dict] = _load_json(base / "products.json")
@@ -200,3 +203,31 @@ class Store:
         if item is None:
             return {"eligible": False, "amount": 0, "message": message}
         return {"eligible": True, "amount": amount, "message": message}
+
+    def issue_refund(self, order_id: str, sku: str, reason: str) -> dict:
+        """Issue a refund when every rule passes, using a sequential number."""
+        item, amount, message = self._validate_refund(order_id, sku, reason)
+        if item is None:
+            return {"ok": False, "error": message}
+        normalized_order_id = normalize_order_id(order_id)
+        normalized_sku = sku.strip().upper()
+        line_key = (normalized_order_id, normalized_sku)
+        if line_key in self.refunded_lines:
+            return {"ok": False, "error": "This item line has already been refunded."}
+        normalized_reason = _normalize_reason(reason)
+        refund_id = f"RF-{self.next_refund:04d}"
+        refund = {
+            "refund_id": refund_id,
+            "order_id": normalized_order_id,
+            "sku": item["sku"],
+            "reason": normalized_reason,
+            "amount": amount,
+        }
+        self.refunds.append(refund)
+        self.refunded_lines.add(line_key)
+        self.next_refund += 1
+        return {"ok": True, "refund_id": refund_id, "amount": amount}
+
+    def list_refunds(self) -> list[dict]:
+        """Return the refunds recorded in this store."""
+        return [dict(refund) for refund in self.refunds]
