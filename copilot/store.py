@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import date
 from pathlib import Path
 
 from copilot.safety import mask_pii
@@ -178,6 +179,18 @@ class Store:
             return None, 0, "Unknown refund reason."
         if normalized_reason not in _CATEGORY_REASONS.get(item["category"], frozenset()):
             return None, 0, "This refund reason does not fit the item category."
+        delivered_on = order["delivered_on"]
+        if not delivered_on:
+            return None, 0, "Order has no delivery date."
+        try:
+            days_since_delivery = (
+                date.fromisoformat(self.today) - date.fromisoformat(delivered_on)
+            ).days
+        except ValueError:
+            return None, 0, "Invalid delivery date."
+        limit = 1 if item["category"] == "fresh" else 7
+        if days_since_delivery > limit:
+            return None, 0, "The refund window has passed."
         amount = item["qty"] * item["price"]
         return item, amount, "Refund is eligible."
 
