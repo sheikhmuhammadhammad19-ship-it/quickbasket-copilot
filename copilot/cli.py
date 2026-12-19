@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import uuid
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -13,6 +14,8 @@ from langchain_core.messages import AIMessage
 from langgraph.types import Command
 
 from copilot.agent import build_agent, log_approval_decision
+from copilot.logs import summarize_logs
+from copilot.safety import mask_pii
 from copilot.store import Store
 
 
@@ -136,6 +139,74 @@ def run_chat(
             output_fn(_message_text(messages[-1].content))
 
 
+_SUMMARY_LABELS = (
+    ("messages_in", "Messages in"),
+    ("messages_out", "Messages out"),
+    ("tool_calls", "Tool calls"),
+    ("tool_errors", "Tool errors"),
+    ("blocked", "Blocked"),
+    ("refunds_approved", "Refunds approved"),
+    ("refunds_rejected", "Refunds rejected"),
+    ("errors", "Errors"),
+)
+
+
+def _format_log_record(record: dict[str, Any]) -> str:
+    """Format one JSON log object as a readable, PII-masked line."""
+
+    parts = [
+        str(record.get("time", "")),
+        str(record.get("level", "")),
+        str(record.get("event", "")),
+    ]
+    if record.get("thread_id") is not None:
+        parts.append(f"thread={record['thread_id']}")
+    for key, value in record.items():
+        if key in {"time", "level", "event", "thread_id"}:
+            continue
+        text = (
+            value
+            if isinstance(value, str)
+            else json.dumps(value, ensure_ascii=False)
+        )
+        parts.append(f"{key}={text}")
+    return mask_pii(" | ".join(parts))
+
+
+def show_logs(
+    path: str | Path = "logs/copilot.jsonl",
+    last: int | None = None,
+    output_fn: Callable[[Any], None] = print,
+) -> None:
+    """Print the masked log summary or the last ``last`` masked log lines."""
+
+    log_path = Path(path)
+    if last is None:
+        summary = summarize_logs(log_path)
+        for key, label in _SUMMARY_LABELS:
+            output_fn(f"{label}: {summary.get(key, 0)}")
+        return
+
+    if not log_path.exists():
+        return
+    lines = [
+        line
+        for line in log_path.read_text("utf-8").splitlines()
+        if line.strip()
+    ]
+    selected = lines[-last:] if last > 0 else []
+    for raw_line in selected:
+        try:
+            record = json.loads(raw_line)
+        except json.JSONDecodeError:
+            output_fn(mask_pii(raw_line))
+            continue
+        if isinstance(record, dict):
+            output_fn(_format_log_record(record))
+        else:
+            output_fn(mask_pii(raw_line))
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Command-line entry point for the QuickBasket copilot."""
 
@@ -143,8 +214,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     subparsers = parser.add_subparsers(dest="command")
 
     subparsers.add_parser("chat", help="Start the staff support chat")
+    logs_parser = subparsers.add_parser("logs", help="Show the safe log summary")
+    logs_parser.add_argument(
+        "--last",
+        type=int,
+        default=None,
+        metavar="N",
+        help="Show only the last N masked log lines",
+    )
 
     args = parser.parse_args(list(argv) if argv is not None else None)
+    if args.command == "logs":
+        show_logs(last=args.last)
+        return 0
     if args.command != "chat":
         parser.print_help()
         return 0
