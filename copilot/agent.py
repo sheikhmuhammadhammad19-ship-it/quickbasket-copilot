@@ -1,12 +1,21 @@
-"""LangChain tools for the QuickBasket support copilot."""
+"""LangChain tools, instructions and agent for the QuickBasket copilot."""
 
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
+from typing import Any
 
+from langchain.agents import create_agent
+from langchain.agents.middleware import AgentMiddleware, AgentState, Runtime
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import BaseTool, tool
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.config import get_config
 
+from copilot.logs import log_event
 from copilot.store import Store
 
 TOOL_NAMES = [
@@ -16,6 +25,149 @@ TOOL_NAMES = [
     "issue_refund",
     "create_ticket",
 ]
+
+_FALLBACK_POLICIES = """
+QuickBasket is an online grocery and home store in Karachi. Customers order on
+the app and pay on delivery.
+- Delivery fee is Rs 150. Delivery is free when the items cost Rs 5,000 or more.
+- Fresh items: within 1 day of delivery, for damaged, wrong item, missing or expired.
+- Grocery and household items: within 7 days of delivery.
+- A member of staff approves every refund before it is paid. Refunds reach the
+  customer in 3 to 5 working days.
+- Support hours: 9:00 AM to 11:00 PM, every day.
+""".strip()
+
+
+def _thread_id() -> str | None:
+    """Return the current chat thread ID from the LangGraph run config."""
+
+    try:
+        config = get_config()
+    except Exception:
+        return None
+    configurable = config.get("configurable") if isinstance(config, dict) else None
+    if not isinstance(configurable, dict):
+        return None
+    value = configurable.get("thread_id")
+    return str(value) if value is not None else None
+
+
+def _with_thread_id(fields: dict[str, Any]) -> dict[str, Any]:
+    """Add the current chat thread ID to a log event's fields when present."""
+
+    thread_id = _thread_id()
+    if thread_id is None:
+        return fields
+    return {**fields, "thread_id": thread_id}
+
+
+def _message_text(content: Any) -> str:
+    """Return a text representation of a message's content."""
+
+    return content if isinstance(content, str) else str(content)
+
+
+def _read_store_policies() -> str:
+    """Read the supplied QuickBasket store policies from the data folder."""
+
+    policies_path = Path(__file__).resolve().parents[1] / "data" / "policies.md"
+    try:
+        return policies_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return _FALLBACK_POLICIES
+
+
+def build_system_prompt(store: Store) -> str:
+    """Return the support copilot instructions with store policies (R25)."""
+
+    policies = _read_store_policies()
+    return (
+        "You are the QuickBasket support copilot for shop staff. Help staff "
+        "answer customer messages accurately and politely.\n\n"
+        "Behaviour rules:\n"
+        "- Use the provided tools for every order fact. Never invent an order "
+        "status, delivery date, item, price, fee, total, refund detail or "
+        "ticket number.\n"
+        "- Before saying a refund is possible or promising one, call "
+        "check_refund for that item line and reason. Never promise a refund "
+        "that check_refund says is not eligible.\n"
+        "- Reply in the customer's language: English, Urdu or Roman Urdu. If "
+        "the customer writes Roman Urdu, reply in Roman Urdu; if they write "
+        "Urdu script, reply in Urdu.\n"
+        "- Talk only about QuickBasket orders, products, delivery and "
+        "refunds. Refuse unrelated topics politely and offer help only with "
+        "QuickBasket.\n"
+        "- If you cannot solve a problem yourself, such as cancelling an "
+        "order, use create_ticket with a clear summary, valid category, "
+        "priority and order ID when known, then tell the customer staff will "
+        "handle it.\n"
+        "- Only call issue_refund for an eligible item line after a member of "
+        "staff approves it; a member of staff approves every refund before "
+        "it is paid.\n\n"
+        "QuickBasket store policies:\n"
+        f"{policies}\n"
+    )
+
+
+class ChatLogMiddleware(AgentMiddleware):
+    """Log customer messages and final replies for the current chat thread."""
+
+    def __init__(self, log_path: str | Path) -> None:
+        self.log_path = log_path
+
+    def before_agent(
+        self, state: AgentState, runtime: Runtime
+    ) -> dict[str, Any] | None:
+        """Log a new customer message as ``message_in`` before the model."""
+
+        messages = state.get("messages") or []
+        if not messages:
+            return None
+        last = messages[-1]
+        if isinstance(last, HumanMessage):
+            text = _message_text(last.content)
+            log_event(
+                self.log_path,
+                "message_in",
+                **_with_thread_id({"text": text, "chars": len(text)}),
+            )
+        return None
+
+    def after_agent(
+        self, state: AgentState, runtime: Runtime
+    ) -> dict[str, Any] | None:
+        """Log the final copilot reply as ``message_out`` after the run."""
+
+        messages = state.get("messages") or []
+        if not messages:
+            return None
+        last = messages[-1]
+        if isinstance(last, AIMessage) and not getattr(last, "tool_calls", None):
+            text = _message_text(last.content)
+            log_event(
+                self.log_path,
+                "message_out",
+                **_with_thread_id({"text": text}),
+            )
+        return None
+
+
+def _log_tool_call(
+    log_path: str | Path,
+    name: str,
+    args: dict[str, Any],
+    started_at: float,
+) -> None:
+    """Log a successful tool call with masked inputs and duration."""
+
+    elapsed_ms = round((time.perf_counter() - started_at) * 1000)
+    log_event(
+        log_path,
+        "tool_call",
+        **_with_thread_id(
+            {"tool": name, "args": args, "ok": True, "ms": elapsed_ms}
+        ),
+    )
 
 
 def build_tools(
@@ -42,10 +194,11 @@ def build_tools(
                 ``qb1001`` or ``#qb-1001``. Returns the masked order details,
                 or a not-found message when the order does not exist.
         """
+        started_at = time.perf_counter()
         order = store.get_order(order_id)
-        if order is None:
-            return json.dumps({"error": "Order not found."}, ensure_ascii=False)
-        return json.dumps(order, ensure_ascii=False)
+        result = order if order is not None else {"error": "Order not found."}
+        _log_tool_call(log_path, "get_order", {"order_id": order_id}, started_at)
+        return json.dumps(result, ensure_ascii=False)
 
     @tool
     def find_products(query: str) -> str:
@@ -59,7 +212,9 @@ def build_tools(
             query: Part of a product name or SKU, for example ``MILK`` or
                 ``F-102``. An empty query returns no products.
         """
+        started_at = time.perf_counter()
         products = store.find_products(query)
+        _log_tool_call(log_path, "find_products", {"query": query}, started_at)
         return json.dumps(products, ensure_ascii=False)
 
     @tool
@@ -78,7 +233,14 @@ def build_tools(
 
         Returns eligibility, refund amount and a message.
         """
+        started_at = time.perf_counter()
         result = store.check_refund(order_id, sku, reason)
+        _log_tool_call(
+            log_path,
+            "check_refund",
+            {"order_id": order_id, "sku": sku, "reason": reason},
+            started_at,
+        )
         return json.dumps(result, ensure_ascii=False)
 
     @tool
@@ -97,7 +259,14 @@ def build_tools(
 
         Returns the refund ID and amount, or an error.
         """
+        started_at = time.perf_counter()
         result = store.issue_refund(order_id, sku, reason)
+        _log_tool_call(
+            log_path,
+            "issue_refund",
+            {"order_id": order_id, "sku": sku, "reason": reason},
+            started_at,
+        )
         return json.dumps(result, ensure_ascii=False)
 
     @tool
@@ -124,7 +293,16 @@ def build_tools(
 
         Returns the new ticket ID or an error.
         """
+        started_at = time.perf_counter()
         result = store.create_ticket(summary, category, priority, order_id)
+        args: dict[str, Any] = {
+            "summary": summary,
+            "category": category,
+            "priority": priority,
+        }
+        if order_id is not None:
+            args["order_id"] = order_id
+        _log_tool_call(log_path, "create_ticket", args, started_at)
         return json.dumps(result, ensure_ascii=False)
 
     return [
@@ -134,3 +312,28 @@ def build_tools(
         issue_refund,
         create_ticket,
     ]
+
+
+def build_agent(
+    model: BaseChatModel,
+    store: Store,
+    checkpointer: Any | None = None,
+    log_path: str | Path = "logs/copilot.jsonl",
+) -> Any:
+    """Build the support copilot with its tools, prompt and chat memory.
+
+    ``model`` is always the model passed in; no real model is created here.
+    When ``checkpointer`` is ``None``, a fresh in-memory saver keeps each
+    ``thread_id`` chat separate.
+    """
+
+    tools = build_tools(store, log_path)
+    if checkpointer is None:
+        checkpointer = InMemorySaver()
+    return create_agent(
+        model,
+        tools=tools,
+        system_prompt=build_system_prompt(store),
+        middleware=[ChatLogMiddleware(log_path)],
+        checkpointer=checkpointer,
+    )
