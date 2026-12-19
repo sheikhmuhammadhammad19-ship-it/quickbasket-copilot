@@ -157,17 +157,47 @@ def _log_tool_call(
     name: str,
     args: dict[str, Any],
     started_at: float,
+    ok: bool = True,
 ) -> None:
-    """Log a successful tool call with masked inputs and duration."""
+    """Log a tool call with masked inputs, success flag and duration."""
 
     elapsed_ms = round((time.perf_counter() - started_at) * 1000)
     log_event(
         log_path,
         "tool_call",
         **_with_thread_id(
-            {"tool": name, "args": args, "ok": True, "ms": elapsed_ms}
+            {"tool": name, "args": args, "ok": ok, "ms": elapsed_ms}
         ),
     )
+
+
+def _execute_tool(
+    log_path: str | Path,
+    name: str,
+    args: dict[str, Any],
+    call: Any,
+) -> Any:
+    """Run a tool body, logging its call and catching unexpected errors."""
+
+    started_at = time.perf_counter()
+    try:
+        result = call()
+    except Exception as exc:
+        _log_tool_call(log_path, name, args, started_at, ok=False)
+        log_event(
+            log_path,
+            "error",
+            level="ERROR",
+            **_with_thread_id({"where": f"tool:{name}", "error": str(exc)}),
+        )
+        return {
+            "error": (
+                f"The {name} tool failed. Apologise to the customer and "
+                "offer a support ticket."
+            )
+        }
+    _log_tool_call(log_path, name, args, started_at, ok=True)
+    return result
 
 
 def build_tools(
@@ -194,10 +224,13 @@ def build_tools(
                 ``qb1001`` or ``#qb-1001``. Returns the masked order details,
                 or a not-found message when the order does not exist.
         """
-        started_at = time.perf_counter()
-        order = store.get_order(order_id)
+        order = _execute_tool(
+            log_path,
+            "get_order",
+            {"order_id": order_id},
+            lambda: store.get_order(order_id),
+        )
         result = order if order is not None else {"error": "Order not found."}
-        _log_tool_call(log_path, "get_order", {"order_id": order_id}, started_at)
         return json.dumps(result, ensure_ascii=False)
 
     @tool
@@ -212,9 +245,12 @@ def build_tools(
             query: Part of a product name or SKU, for example ``MILK`` or
                 ``F-102``. An empty query returns no products.
         """
-        started_at = time.perf_counter()
-        products = store.find_products(query)
-        _log_tool_call(log_path, "find_products", {"query": query}, started_at)
+        products = _execute_tool(
+            log_path,
+            "find_products",
+            {"query": query},
+            lambda: store.find_products(query),
+        )
         return json.dumps(products, ensure_ascii=False)
 
     @tool
@@ -233,13 +269,11 @@ def build_tools(
 
         Returns eligibility, refund amount and a message.
         """
-        started_at = time.perf_counter()
-        result = store.check_refund(order_id, sku, reason)
-        _log_tool_call(
+        result = _execute_tool(
             log_path,
             "check_refund",
             {"order_id": order_id, "sku": sku, "reason": reason},
-            started_at,
+            lambda: store.check_refund(order_id, sku, reason),
         )
         return json.dumps(result, ensure_ascii=False)
 
@@ -259,13 +293,11 @@ def build_tools(
 
         Returns the refund ID and amount, or an error.
         """
-        started_at = time.perf_counter()
-        result = store.issue_refund(order_id, sku, reason)
-        _log_tool_call(
+        result = _execute_tool(
             log_path,
             "issue_refund",
             {"order_id": order_id, "sku": sku, "reason": reason},
-            started_at,
+            lambda: store.issue_refund(order_id, sku, reason),
         )
         return json.dumps(result, ensure_ascii=False)
 
@@ -293,8 +325,6 @@ def build_tools(
 
         Returns the new ticket ID or an error.
         """
-        started_at = time.perf_counter()
-        result = store.create_ticket(summary, category, priority, order_id)
         args: dict[str, Any] = {
             "summary": summary,
             "category": category,
@@ -302,7 +332,12 @@ def build_tools(
         }
         if order_id is not None:
             args["order_id"] = order_id
-        _log_tool_call(log_path, "create_ticket", args, started_at)
+        result = _execute_tool(
+            log_path,
+            "create_ticket",
+            args,
+            lambda: store.create_ticket(summary, category, priority, order_id),
+        )
         return json.dumps(result, ensure_ascii=False)
 
     return [
