@@ -447,6 +447,24 @@ def build_tools(
     ]
 
 
+def log_approval_decision(
+    log_path: str | Path,
+    thread_id: str | None,
+    decision: str,
+    reason: str,
+) -> None:
+    """Log a staff approve or reject decision for an ``issue_refund`` call."""
+
+    fields: dict[str, Any] = {
+        "tool": "issue_refund",
+        "decision": decision,
+        "reason": reason,
+    }
+    if thread_id is not None:
+        fields["thread_id"] = thread_id
+    log_event(log_path, "approval", **fields)
+
+
 def build_agent(
     model: BaseChatModel,
     store: Store,

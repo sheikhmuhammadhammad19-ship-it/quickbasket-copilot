@@ -10,8 +10,9 @@ from typing import Any
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage
+from langgraph.types import Command
 
-from copilot.agent import build_agent
+from copilot.agent import build_agent, log_approval_decision
 from copilot.store import Store
 
 
@@ -65,13 +66,7 @@ def run_chat(
             output_fn("Started a new chat.")
             continue
 
-        final_state: dict[str, Any] = {"messages": []}
-        for chunk in agent.stream(
-            {"messages": [{"role": "user", "content": raw}]},
-            config={"configurable": {"thread_id": thread_id}},
-            stream_mode="values",
-        ):
-            final_state = chunk
+        def _show_tool_steps(chunk: dict[str, Any]) -> None:
             for message in chunk.get("messages") or []:
                 if not isinstance(message, AIMessage):
                     continue
@@ -81,6 +76,35 @@ def run_chat(
                         continue
                     shown_tool_calls.add(call_id)
                     output_fn(f"[tool] {call.get('name')}")
+
+        config = {"configurable": {"thread_id": thread_id}}
+        final_state: dict[str, Any] = {"messages": []}
+        for chunk in agent.stream(
+            {"messages": [{"role": "user", "content": raw}]},
+            config=config,
+            stream_mode="values",
+        ):
+            final_state = chunk
+            _show_tool_steps(chunk)
+
+        interrupts = final_state.get("__interrupt__") if final_state else None
+        if interrupts:
+            raw_decision = input_fn("Approve or reject this refund? ").strip().lower()
+            decision = "approve" if raw_decision == "approve" else "reject"
+            reason = input_fn("Reason: ").strip()
+            log_approval_decision(log_path, thread_id, decision, reason)
+            reply = (
+                {"type": decision, "message": reason}
+                if decision == "reject"
+                else {"type": "approve"}
+            )
+            for chunk in agent.stream(
+                Command(resume={"decisions": [reply]}),
+                config=config,
+                stream_mode="values",
+            ):
+                final_state = chunk
+                _show_tool_steps(chunk)
 
         messages = final_state.get("messages") or []
         if messages:
