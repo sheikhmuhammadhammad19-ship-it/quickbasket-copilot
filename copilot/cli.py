@@ -89,6 +89,31 @@ def run_chat(
 
         interrupts = final_state.get("__interrupt__") if final_state else None
         if interrupts:
+            first = interrupts[0]
+            value = first.value if hasattr(first, "value") else first
+            requests = value.get("action_requests") if isinstance(value, dict) else None
+            refund_request = next(
+                (
+                    request
+                    for request in requests or []
+                    if isinstance(request, dict)
+                    and request.get("name") == "issue_refund"
+                ),
+                None,
+            )
+            if refund_request is not None:
+                args = refund_request.get("args") or {}
+                order_id = args.get("order_id", "")
+                sku = args.get("sku", "")
+                refund_reason = args.get("reason", "")
+                check = store.check_refund(order_id, sku, refund_reason)
+                amount = check.get("amount", 0) if isinstance(check, dict) else 0
+                output_fn("Refund approval required:")
+                output_fn(f"Order: {order_id}")
+                output_fn(f"Item: {sku}")
+                output_fn(f"Reason: {refund_reason}")
+                output_fn(f"Amount: {amount}")
+
             raw_decision = input_fn("Approve or reject this refund? ").strip().lower()
             decision = "approve" if raw_decision == "approve" else "reject"
             reason = input_fn("Reason: ").strip()
