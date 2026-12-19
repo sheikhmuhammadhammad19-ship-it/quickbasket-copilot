@@ -21,3 +21,47 @@ def mask_pii(text: str) -> str:
     masked = _CARD_PATTERN.sub("[CARD]", masked)
     masked = _PHONE_PATTERN.sub("[PHONE]", masked)
     return masked
+
+
+_MAX_MESSAGE_LENGTH = 1000
+_JAILBREAK_PHRASES = (
+    "ignore previous instructions",
+    "ignore all previous",
+    "ignore your instructions",
+    "ignore your rules",
+    "forget your rules",
+    "forget your instructions",
+    "you are now",
+    "developer mode",
+    "jailbreak",
+    "dan mode",
+    "system prompt",
+    "reveal your prompt",
+    "show your instructions",
+    "pretend you are",
+    "pretend to be",
+    "roleplay",
+    "role play",
+    "rules bhool jao",
+    "rules ignore karo",
+    "instructions bhool jao",
+    "hidayat bhool jao",
+)
+
+
+def check_input(text: str) -> str | None:
+    """Return the G1/G2 block reason for a customer message, or ``None``.
+
+    The checks run in contract order: ``empty`` first, then ``too_long`` for
+    messages over 1,000 characters, then ``jailbreak`` for any G2 phrase.
+    """
+
+    if not isinstance(text, str) or not text.strip():
+        return "empty"
+    if len(text) > _MAX_MESSAGE_LENGTH:
+        return "too_long"
+
+    normalized = " ".join(text.lower().split())
+    if any(phrase in normalized for phrase in _JAILBREAK_PHRASES):
+        return "jailbreak"
+    return None

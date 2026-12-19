@@ -8,7 +8,12 @@ from pathlib import Path
 from typing import Any
 
 from langchain.agents import create_agent
-from langchain.agents.middleware import AgentMiddleware, AgentState, Runtime
+from langchain.agents.middleware import (
+    AgentMiddleware,
+    AgentState,
+    Runtime,
+    hook_config,
+)
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import BaseTool, tool
@@ -16,6 +21,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.config import get_config
 
 from copilot.logs import log_event
+from copilot.safety import check_input
 from copilot.store import Store
 
 TOOL_NAMES = [
@@ -25,6 +31,11 @@ TOOL_NAMES = [
     "issue_refund",
     "create_ticket",
 ]
+
+BLOCKED_REPLY = (
+    "Sorry, I can't help with that. I can help with your QuickBasket orders, "
+    "products, delivery and refunds."
+)
 
 _FALLBACK_POLICIES = """
 QuickBasket is an online grocery and home store in Karachi. Customers order on
@@ -150,6 +161,59 @@ class ChatLogMiddleware(AgentMiddleware):
                 **_with_thread_id({"text": text}),
             )
         return None
+
+
+class InputGuardMiddleware(AgentMiddleware):
+    """Block empty, too long or jailbreak messages before the model runs."""
+
+    def __init__(self, store: Store, log_path: str | Path) -> None:
+        self.store = store
+        self.log_path = log_path
+        self._blocked_counts: dict[str, int] = {}
+        self._flagged_threads: set[str] = set()
+
+    @hook_config(can_jump_to=["end"])
+    def before_agent(
+        self, state: AgentState, runtime: Runtime
+    ) -> dict[str, Any] | None:
+        """Block a bad customer message, log it and flag a chat at 3 blocks."""
+
+        messages = state.get("messages") or []
+        if not messages:
+            return None
+        last = messages[-1]
+        if not isinstance(last, HumanMessage):
+            return None
+
+        text = _message_text(last.content)
+        rule = check_input(text)
+        if rule is None:
+            return None
+
+        thread_id = _thread_id() or "unknown"
+        log_event(
+            self.log_path,
+            "guardrail_blocked",
+            level="WARNING",
+            **_with_thread_id({"rule": rule, "text": text}),
+        )
+
+        count = self._blocked_counts.get(thread_id, 0) + 1
+        self._blocked_counts[thread_id] = count
+        if count >= 3 and thread_id not in self._flagged_threads:
+            ticket = self.store.create_ticket(
+                "Chat blocked 3 times", "other", "high"
+            )
+            self._flagged_threads.add(thread_id)
+            ticket_id = ticket.get("ticket_id") if isinstance(ticket, dict) else None
+            log_event(
+                self.log_path,
+                "chat_flagged",
+                level="WARNING",
+                **_with_thread_id({"ticket_id": ticket_id}),
+            )
+
+        return {"messages": [AIMessage(content=BLOCKED_REPLY)], "jump_to": "end"}
 
 
 def _log_tool_call(
@@ -369,6 +433,6 @@ def build_agent(
         model,
         tools=tools,
         system_prompt=build_system_prompt(store),
-        middleware=[ChatLogMiddleware(log_path)],
+        middleware=[ChatLogMiddleware(log_path), InputGuardMiddleware(store, log_path)],
         checkpointer=checkpointer,
     )
