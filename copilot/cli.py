@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage
 
 from copilot.agent import build_agent
 from copilot.store import Store
@@ -48,6 +49,7 @@ def run_chat(
         log_path=log_path,
     )
     thread_id = new_thread_id()
+    shown_tool_calls: set[str] = set()
 
     while True:
         try:
@@ -59,14 +61,28 @@ def run_chat(
             break
         if text == "new":
             thread_id = new_thread_id()
+            shown_tool_calls.clear()
             output_fn("Started a new chat.")
             continue
 
-        result = agent.invoke(
+        final_state: dict[str, Any] = {"messages": []}
+        for chunk in agent.stream(
             {"messages": [{"role": "user", "content": raw}]},
             config={"configurable": {"thread_id": thread_id}},
-        )
-        messages = result.get("messages") or []
+            stream_mode="values",
+        ):
+            final_state = chunk
+            for message in chunk.get("messages") or []:
+                if not isinstance(message, AIMessage):
+                    continue
+                for call in getattr(message, "tool_calls", None) or []:
+                    call_id = str(call.get("id") or call.get("name"))
+                    if call_id in shown_tool_calls:
+                        continue
+                    shown_tool_calls.add(call_id)
+                    output_fn(f"[tool] {call.get('name')}")
+
+        messages = final_state.get("messages") or []
         if messages:
             output_fn(_message_text(messages[-1].content))
 

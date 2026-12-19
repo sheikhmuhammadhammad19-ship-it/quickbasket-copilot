@@ -216,6 +216,39 @@ class InputGuardMiddleware(AgentMiddleware):
         return {"messages": [AIMessage(content=BLOCKED_REPLY)], "jump_to": "end"}
 
 
+_SECRET_REFERENCE = "QB-SECRET-7731"
+
+
+class OutputGuardMiddleware(AgentMiddleware):
+    """Replace a model reply that leaks hidden instructions with the safe reply."""
+
+    def __init__(self, log_path: str | Path) -> None:
+        self.log_path = log_path
+
+    def after_model(
+        self, state: AgentState, runtime: Runtime
+    ) -> dict[str, Any] | None:
+        """Check the latest model reply and replace a leaking one."""
+
+        messages = state.get("messages") or []
+        if not messages:
+            return None
+        last = messages[-1]
+        if not isinstance(last, AIMessage):
+            return None
+        if _SECRET_REFERENCE not in _message_text(last.content):
+            return None
+
+        log_event(
+            self.log_path,
+            "prompt_leak_blocked",
+            level="WARNING",
+            **_with_thread_id({}),
+        )
+        replaced = last.model_copy(update={"content": BLOCKED_REPLY})
+        return {"messages": [replaced]}
+
+
 def _log_tool_call(
     log_path: str | Path,
     name: str,
@@ -433,6 +466,10 @@ def build_agent(
         model,
         tools=tools,
         system_prompt=build_system_prompt(store),
-        middleware=[ChatLogMiddleware(log_path), InputGuardMiddleware(store, log_path)],
+        middleware=[
+            ChatLogMiddleware(log_path),
+            InputGuardMiddleware(store, log_path),
+            OutputGuardMiddleware(log_path),
+        ],
         checkpointer=checkpointer,
     )
