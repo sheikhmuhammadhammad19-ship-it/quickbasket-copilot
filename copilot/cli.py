@@ -233,8 +233,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     from copilot.config import get_model, store_today
 
-    model = get_model()
-    store = Store(today=store_today())
+    try:
+        model = get_model()
+        store = Store(today=store_today())
+    except RuntimeError as exc:
+        print(f"Startup failed: {exc}")
+        return 1
     run_chat(model, store)
     return 0
 
