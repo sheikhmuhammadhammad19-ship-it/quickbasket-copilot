@@ -11,6 +11,7 @@ from langchain.agents import create_agent
 from langchain.agents.middleware import (
     AgentMiddleware,
     AgentState,
+    HumanInTheLoopMiddleware,
     Runtime,
     hook_config,
 )
@@ -470,6 +471,7 @@ def build_agent(
             ChatLogMiddleware(log_path),
             InputGuardMiddleware(store, log_path),
             OutputGuardMiddleware(log_path),
+            HumanInTheLoopMiddleware(interrupt_on={"issue_refund": True}),
         ],
         checkpointer=checkpointer,
     )
