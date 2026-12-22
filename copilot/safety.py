@@ -11,6 +11,14 @@ _CNIC_PATTERN = re.compile(r"(?<!\d)\d{5}-\d{7}-\d(?!\d)")
 _EMAIL_PATTERN = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _CARD_PATTERN = re.compile(r"(?<!\d)\d{4}(?:[\s-]?\d{4}){3}(?!\d)")
 
+# R5 patterns keyed by their label type, for LangChain's PIIMiddleware.
+PII_PATTERNS: dict[str, str] = {
+    "email": _EMAIL_PATTERN.pattern,
+    "cnic": _CNIC_PATTERN.pattern,
+    "card": _CARD_PATTERN.pattern,
+    "phone": _PHONE_PATTERN.pattern,
+}
+
 
 def mask_pii(text: str) -> str:
     """Replace personal data in text with the R5 labels."""
