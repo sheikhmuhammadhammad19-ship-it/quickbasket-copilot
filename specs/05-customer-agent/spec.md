@@ -1,7 +1,7 @@
 # Spec: Customer agent and backend
 
 - Feature: 05 Customer agent and backend
-- Status: Checked
+- Status: Done
 
 > A spec says WHAT and WHY. No code, file names or libraries.
 

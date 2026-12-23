@@ -4,18 +4,26 @@ from __future__ import annotations
 
 import json
 import re
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from langchain.agents import create_agent
-from langchain.agents.middleware import AgentMiddleware, AgentState, Runtime
+from langchain.agents.middleware import (
+    AgentMiddleware,
+    AgentState,
+    Runtime,
+    hook_config,
+)
 from langchain.tools import ToolRuntime, tool
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.config import get_config
 
 from copilot.logs import log_event
+from copilot.safety import check_input
 from copilot.store import normalize_order_id
 
 CUSTOMER_TOOL_NAMES = [
@@ -91,11 +99,45 @@ def _tool_failure(name: str) -> str:
     )
 
 
+def _run_logged_tool(
+    name: str,
+    runtime: ToolRuntime[CustomerContext],
+    args: dict[str, Any],
+    operation: Callable[[], str],
+    log_path: str | Path,
+    on_error: Callable[[], str] | None = None,
+) -> str:
+    """Run a tool body, log its call and contain unexpected errors."""
+
+    started_at = time.perf_counter()
+    ok = True
+    try:
+        return operation()
+    except Exception:
+        ok = False
+        return on_error() if on_error is not None else _tool_failure(name)
+    finally:
+        elapsed_ms = round((time.perf_counter() - started_at) * 1000)
+        context = getattr(runtime, "context", None)
+        customer_id = getattr(context, "customer_id", None)
+        log_event(
+            log_path,
+            "tool_call",
+            customer_id=customer_id,
+            thread_id=_thread_id(),
+            tool=name,
+            args=args,
+            ok=ok,
+            ms=elapsed_ms,
+        )
+
+
 def _build_tools(
     store: Any,
     desk: Any,
     search: Any,
     customers: dict[str, dict[str, Any]],
+    log_path: str | Path = "logs/copilot.jsonl",
 ) -> list[Any]:
     """Build the customer assistant's tools, reading identity from runtime."""
 
@@ -106,23 +148,37 @@ def _build_tools(
         Args:
             query: The customer's question or search text.
         """
-        try:
-            payload = search.search(query)
-        except Exception:
-            payload = {
-                "found": False,
-                "results": [],
-                "error": (
-                    "The help search failed. Apologise to the customer and "
-                    "offer a support ticket."
-                ),
-            }
-        return json.dumps(payload, ensure_ascii=False)
+
+        def _search() -> str:
+            return json.dumps(search.search(query), ensure_ascii=False)
+
+        def _search_error() -> str:
+            return json.dumps(
+                {
+                    "found": False,
+                    "results": [],
+                    "error": (
+                        "The help search failed. Apologise to the customer and "
+                        "offer a support ticket."
+                    ),
+                },
+                ensure_ascii=False,
+            )
+
+        return _run_logged_tool(
+            "search_help",
+            runtime,
+            {"query": query},
+            _search,
+            log_path,
+            on_error=_search_error,
+        )
 
     @tool
     def get_my_orders(runtime: ToolRuntime[CustomerContext]) -> str:
         """List the logged-in customer's own orders with date, status and total."""
-        try:
+
+        def _orders() -> str:
             orders: list[dict[str, Any]] = []
             for order_id in sorted(
                 _customer_order_ids(customers, runtime.context.customer_id)
@@ -139,8 +195,10 @@ def _build_tools(
                     }
                 )
             return json.dumps(orders, ensure_ascii=False)
-        except Exception:
-            return _tool_failure("get_my_orders")
+
+        return _run_logged_tool(
+            "get_my_orders", runtime, {}, _orders, log_path
+        )
 
     @tool
     def get_order(order_id: str, runtime: ToolRuntime[CustomerContext]) -> str:
@@ -149,7 +207,8 @@ def _build_tools(
         Args:
             order_id: The order ID to look up.
         """
-        try:
+
+        def _lookup() -> str:
             normalized = normalize_order_id(order_id)
             allowed = _customer_order_ids(customers, runtime.context.customer_id)
             if normalized is None or normalized not in allowed:
@@ -162,8 +221,10 @@ def _build_tools(
                     f"No order found with ID {order_id}.", ensure_ascii=False
                 )
             return json.dumps(order, ensure_ascii=False)
-        except Exception:
-            return _tool_failure("get_order")
+
+        return _run_logged_tool(
+            "get_order", runtime, {"order_id": order_id}, _lookup, log_path
+        )
 
     @tool
     def find_products(query: str, runtime: ToolRuntime[CustomerContext]) -> str:
@@ -172,10 +233,17 @@ def _build_tools(
         Args:
             query: Text to match against product names or SKUs.
         """
-        try:
+
+        def _products() -> str:
             return json.dumps(store.find_products(query), ensure_ascii=False)
-        except Exception:
-            return _tool_failure("find_products")
+
+        return _run_logged_tool(
+            "find_products",
+            runtime,
+            {"query": query},
+            _products,
+            log_path,
+        )
 
     @tool
     def check_refund(
@@ -191,7 +259,8 @@ def _build_tools(
             sku: SKU of the item line.
             reason: Refund reason.
         """
-        try:
+
+        def _check() -> str:
             normalized = normalize_order_id(order_id)
             allowed = _customer_order_ids(customers, runtime.context.customer_id)
             if normalized is None or normalized not in allowed:
@@ -206,8 +275,14 @@ def _build_tools(
             return json.dumps(
                 store.check_refund(order_id, sku, reason), ensure_ascii=False
             )
-        except Exception:
-            return _tool_failure("check_refund")
+
+        return _run_logged_tool(
+            "check_refund",
+            runtime,
+            {"order_id": order_id, "sku": sku, "reason": reason},
+            _check,
+            log_path,
+        )
 
     @tool
     def request_refund(
@@ -223,7 +298,8 @@ def _build_tools(
             sku: SKU of the item line.
             reason: Refund reason.
         """
-        try:
+
+        def _request() -> str:
             customer_id = runtime.context.customer_id
             normalized = normalize_order_id(order_id)
             allowed = _customer_order_ids(customers, customer_id)
@@ -295,8 +371,14 @@ def _build_tools(
                 },
                 ensure_ascii=False,
             )
-        except Exception:
-            return _tool_failure("request_refund")
+
+        return _run_logged_tool(
+            "request_refund",
+            runtime,
+            {"order_id": order_id, "sku": sku, "reason": reason},
+            _request,
+            log_path,
+        )
 
     @tool
     def create_ticket(
@@ -312,7 +394,8 @@ def _build_tools(
             reason: Why the ticket is needed.
             order_id: Optional order ID the ticket concerns.
         """
-        try:
+
+        def _create() -> str:
             if reason not in {"not_found", "asked_for_human", "safety", "legal"}:
                 return json.dumps(
                     {"ok": False, "error": "Invalid ticket reason."},
@@ -332,19 +415,27 @@ def _build_tools(
                 order_id=own_order_id,
             )
             return json.dumps(result, ensure_ascii=False)
-        except Exception:
-            return _tool_failure("create_ticket")
+
+        args: dict[str, Any] = {"summary": summary, "reason": reason}
+        if order_id is not None:
+            args["order_id"] = order_id
+        return _run_logged_tool(
+            "create_ticket", runtime, args, _create, log_path
+        )
 
     @tool
     def check_my_tickets(runtime: ToolRuntime[CustomerContext]) -> str:
         """List the logged-in customer's own support tickets."""
-        try:
+
+        def _tickets() -> str:
             return json.dumps(
                 desk.for_customer(runtime.context.customer_id),
                 ensure_ascii=False,
             )
-        except Exception:
-            return _tool_failure("check_my_tickets")
+
+        return _run_logged_tool(
+            "check_my_tickets", runtime, {}, _tickets, log_path
+        )
 
     return [
         search_help,
@@ -423,12 +514,14 @@ class CustomerChatLogMiddleware(AgentMiddleware):
         last = messages[-1]
         if not isinstance(last, HumanMessage):
             return None
+        text = _message_text(last.content)
         context = getattr(runtime, "context", None)
         customer_id = getattr(context, "customer_id", None)
         fields: dict[str, Any] = {
             "customer_id": customer_id,
             "thread_id": _thread_id(),
-            "text": _message_text(last.content),
+            "text": text,
+            "chars": len(text),
         }
         log_event(self.log_path, "message_in", **fields)
         return None
@@ -453,6 +546,51 @@ class CustomerChatLogMiddleware(AgentMiddleware):
         return None
 
 
+_CUSTOMER_BLOCKED_REPLY = (
+    "Sorry, I can't help with that. I can help with your QuickBasket orders, "
+    "products, delivery and refunds."
+)
+
+
+class CustomerInputGuardMiddleware(AgentMiddleware):
+    """Block unsafe customer messages before the model runs and log the block."""
+
+    def __init__(self, log_path: str | Path) -> None:
+        self.log_path = log_path
+
+    @hook_config(can_jump_to=["end"])
+    def before_agent(
+        self, state: AgentState, runtime: Runtime
+    ) -> dict[str, Any] | None:
+        """Return a safe refusal for a blocked message, or continue normally."""
+
+        messages = state.get("messages") or []
+        if not messages:
+            return None
+        last = messages[-1]
+        if not isinstance(last, HumanMessage):
+            return None
+        text = _message_text(last.content)
+        rule = check_input(text)
+        if rule is None:
+            return None
+        context = getattr(runtime, "context", None)
+        customer_id = getattr(context, "customer_id", None)
+        log_event(
+            self.log_path,
+            "guardrail_blocked",
+            level="WARNING",
+            customer_id=customer_id,
+            thread_id=_thread_id(),
+            rule=rule,
+            text=text,
+        )
+        return {
+            "messages": [AIMessage(content=_CUSTOMER_BLOCKED_REPLY)],
+            "jump_to": "end",
+        }
+
+
 def build_customer_agent(
     model: Any,
     store: Any,
@@ -466,14 +604,17 @@ def build_customer_agent(
 
     if checkpointer is None:
         checkpointer = InMemorySaver()
-    tools = _build_tools(store, desk, search, customers)
+    tools = _build_tools(store, desk, search, customers, log_path=log_path)
     return create_agent(
         model,
         tools=tools,
         system_prompt=_CUSTOMER_INSTRUCTIONS,
         context_schema=CustomerContext,
         checkpointer=checkpointer,
-        middleware=[CustomerChatLogMiddleware(log_path)],
+        middleware=[
+            CustomerChatLogMiddleware(log_path),
+            CustomerInputGuardMiddleware(log_path),
+        ],
     )
 
 
