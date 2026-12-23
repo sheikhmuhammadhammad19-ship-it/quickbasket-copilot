@@ -22,6 +22,10 @@ from copilot.logs import log_event
 
 _WRONG_LOGIN_DETAIL = "Wrong customer ID or digits."
 _INVALID_TOKEN_DETAIL = "Invalid or missing session token."
+_SAFE_ERROR_REPLY = (
+    "I'm sorry, something went wrong right now. Would you like me to create "
+    "a ticket for our team?"
+)
 
 
 class LoginRequest(BaseModel):
@@ -198,12 +202,19 @@ def create_app(
     ) -> dict[str, Any]:
         """Send one customer chat message and return the safe reply fields."""
 
-        result = chat_once(
-            get_or_build_agent(),
-            session.customer_id,
-            request.chat_id,
-            request.message,
-        )
+        try:
+            result = chat_once(
+                get_or_build_agent(),
+                session.customer_id,
+                request.chat_id,
+                request.message,
+            )
+        except Exception:
+            result = {
+                "reply": _SAFE_ERROR_REPLY,
+                "sources": [],
+                "ticket": None,
+            }
         reply = result.get("reply", "")
         ticket = result.get("ticket")
         if isinstance(ticket, dict) and ticket.get("ticket_id"):

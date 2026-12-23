@@ -77,6 +77,20 @@ def _customer_order_ids(
     return order_ids
 
 
+def _tool_failure(name: str) -> str:
+    """Return the safe tool-error result for the model to apologise and offer a ticket."""
+
+    return json.dumps(
+        {
+            "error": (
+                f"The {name} tool failed. Apologise to the customer and "
+                "offer a support ticket."
+            )
+        },
+        ensure_ascii=False,
+    )
+
+
 def _build_tools(
     store: Any,
     desk: Any,
@@ -92,27 +106,41 @@ def _build_tools(
         Args:
             query: The customer's question or search text.
         """
-        return json.dumps(search.search(query), ensure_ascii=False)
+        try:
+            payload = search.search(query)
+        except Exception:
+            payload = {
+                "found": False,
+                "results": [],
+                "error": (
+                    "The help search failed. Apologise to the customer and "
+                    "offer a support ticket."
+                ),
+            }
+        return json.dumps(payload, ensure_ascii=False)
 
     @tool
     def get_my_orders(runtime: ToolRuntime[CustomerContext]) -> str:
         """List the logged-in customer's own orders with date, status and total."""
-        orders: list[dict[str, Any]] = []
-        for order_id in sorted(
-            _customer_order_ids(customers, runtime.context.customer_id)
-        ):
-            order = store.get_order(order_id)
-            if order is None:
-                continue
-            orders.append(
-                {
-                    "order_id": order["order_id"],
-                    "placed_on": order["placed_on"],
-                    "status": order["status"],
-                    "total": order["total"],
-                }
-            )
-        return json.dumps(orders, ensure_ascii=False)
+        try:
+            orders: list[dict[str, Any]] = []
+            for order_id in sorted(
+                _customer_order_ids(customers, runtime.context.customer_id)
+            ):
+                order = store.get_order(order_id)
+                if order is None:
+                    continue
+                orders.append(
+                    {
+                        "order_id": order["order_id"],
+                        "placed_on": order["placed_on"],
+                        "status": order["status"],
+                        "total": order["total"],
+                    }
+                )
+            return json.dumps(orders, ensure_ascii=False)
+        except Exception:
+            return _tool_failure("get_my_orders")
 
     @tool
     def get_order(order_id: str, runtime: ToolRuntime[CustomerContext]) -> str:
@@ -121,18 +149,21 @@ def _build_tools(
         Args:
             order_id: The order ID to look up.
         """
-        normalized = normalize_order_id(order_id)
-        allowed = _customer_order_ids(customers, runtime.context.customer_id)
-        if normalized is None or normalized not in allowed:
-            return json.dumps(
-                f"No order found with ID {order_id}.", ensure_ascii=False
-            )
-        order = store.get_order(order_id)
-        if order is None:
-            return json.dumps(
-                f"No order found with ID {order_id}.", ensure_ascii=False
-            )
-        return json.dumps(order, ensure_ascii=False)
+        try:
+            normalized = normalize_order_id(order_id)
+            allowed = _customer_order_ids(customers, runtime.context.customer_id)
+            if normalized is None or normalized not in allowed:
+                return json.dumps(
+                    f"No order found with ID {order_id}.", ensure_ascii=False
+                )
+            order = store.get_order(order_id)
+            if order is None:
+                return json.dumps(
+                    f"No order found with ID {order_id}.", ensure_ascii=False
+                )
+            return json.dumps(order, ensure_ascii=False)
+        except Exception:
+            return _tool_failure("get_order")
 
     @tool
     def find_products(query: str, runtime: ToolRuntime[CustomerContext]) -> str:
@@ -141,7 +172,10 @@ def _build_tools(
         Args:
             query: Text to match against product names or SKUs.
         """
-        return json.dumps(store.find_products(query), ensure_ascii=False)
+        try:
+            return json.dumps(store.find_products(query), ensure_ascii=False)
+        except Exception:
+            return _tool_failure("find_products")
 
     @tool
     def check_refund(
@@ -157,20 +191,23 @@ def _build_tools(
             sku: SKU of the item line.
             reason: Refund reason.
         """
-        normalized = normalize_order_id(order_id)
-        allowed = _customer_order_ids(customers, runtime.context.customer_id)
-        if normalized is None or normalized not in allowed:
+        try:
+            normalized = normalize_order_id(order_id)
+            allowed = _customer_order_ids(customers, runtime.context.customer_id)
+            if normalized is None or normalized not in allowed:
+                return json.dumps(
+                    {
+                        "eligible": False,
+                        "amount": 0,
+                        "message": "Order not found.",
+                    },
+                    ensure_ascii=False,
+                )
             return json.dumps(
-                {
-                    "eligible": False,
-                    "amount": 0,
-                    "message": "Order not found.",
-                },
-                ensure_ascii=False,
+                store.check_refund(order_id, sku, reason), ensure_ascii=False
             )
-        return json.dumps(
-            store.check_refund(order_id, sku, reason), ensure_ascii=False
-        )
+        except Exception:
+            return _tool_failure("check_refund")
 
     @tool
     def request_refund(
@@ -186,71 +223,80 @@ def _build_tools(
             sku: SKU of the item line.
             reason: Refund reason.
         """
-        customer_id = runtime.context.customer_id
-        normalized = normalize_order_id(order_id)
-        allowed = _customer_order_ids(customers, customer_id)
-        if normalized is None or normalized not in allowed:
-            return json.dumps(
-                {"result": "refused", "message": "Order not found."},
-                ensure_ascii=False,
-            )
-        check = store.check_refund(order_id, sku, reason)
-        if not check.get("eligible"):
-            return json.dumps(
-                {
-                    "result": "refused",
-                    "message": check.get("message", "Refund is not eligible."),
-                },
-                ensure_ascii=False,
-            )
-        amount = int(check.get("amount", 0))
-        if amount <= 1000:
-            issued = store.issue_refund(order_id, sku, reason)
-            if not issued.get("ok"):
+        try:
+            customer_id = runtime.context.customer_id
+            normalized = normalize_order_id(order_id)
+            allowed = _customer_order_ids(customers, customer_id)
+            if normalized is None or normalized not in allowed:
+                return json.dumps(
+                    {"result": "refused", "message": "Order not found."},
+                    ensure_ascii=False,
+                )
+            check = store.check_refund(order_id, sku, reason)
+            if not check.get("eligible"):
                 return json.dumps(
                     {
                         "result": "refused",
-                        "message": issued.get("error", "Refund could not be paid."),
+                        "message": check.get(
+                            "message", "Refund is not eligible."
+                        ),
+                    },
+                    ensure_ascii=False,
+                )
+            amount = int(check.get("amount", 0))
+            if amount <= 1000:
+                issued = store.issue_refund(order_id, sku, reason)
+                if not issued.get("ok"):
+                    return json.dumps(
+                        {
+                            "result": "refused",
+                            "message": issued.get(
+                                "error", "Refund could not be paid."
+                            ),
+                        },
+                        ensure_ascii=False,
+                    )
+                return json.dumps(
+                    {
+                        "result": "paid",
+                        "refund_id": issued["refund_id"],
+                        "amount": issued["amount"],
+                    },
+                    ensure_ascii=False,
+                )
+            ticket = desk.create(
+                customer_id,
+                "refund_review",
+                f"Refund review for order {normalized} item {sku}.",
+                category="refund",
+                order_id=normalized,
+                refund={
+                    "sku": sku,
+                    "amount": amount,
+                    "refund_reason": reason,
+                },
+            )
+            if not ticket.get("ok"):
+                return json.dumps(
+                    {
+                        "result": "refused",
+                        "message": ticket.get(
+                            "error", "Ticket could not be created."
+                        ),
                     },
                     ensure_ascii=False,
                 )
             return json.dumps(
                 {
-                    "result": "paid",
-                    "refund_id": issued["refund_id"],
-                    "amount": issued["amount"],
+                    "result": "ticket",
+                    "ticket_id": ticket["ticket_id"],
+                    "status": ticket["status"],
+                    "amount": amount,
                 },
                 ensure_ascii=False,
             )
-        ticket = desk.create(
-            customer_id,
-            "refund_review",
-            f"Refund review for order {normalized} item {sku}.",
-            category="refund",
-            order_id=normalized,
-            refund={
-                "sku": sku,
-                "amount": amount,
-                "refund_reason": reason,
-            },
-        )
-        if not ticket.get("ok"):
-            return json.dumps(
-                {
-                    "result": "refused",
-                    "message": ticket.get("error", "Ticket could not be created."),
-                },
-                ensure_ascii=False,
-            )
-        return json.dumps(
-            {
-                "result": "ticket",
-                "ticket_id": ticket["ticket_id"],
-                "status": ticket["status"],
-                "amount": amount,
-            },
-            ensure_ascii=False,
-        )
+        except Exception:
+            return _tool_failure("request_refund")
 
     @tool
     def create_ticket(
@@ -266,32 +312,39 @@ def _build_tools(
             reason: Why the ticket is needed.
             order_id: Optional order ID the ticket concerns.
         """
-        if reason not in {"not_found", "asked_for_human", "safety", "legal"}:
-            return json.dumps(
-                {"ok": False, "error": "Invalid ticket reason."},
-                ensure_ascii=False,
+        try:
+            if reason not in {"not_found", "asked_for_human", "safety", "legal"}:
+                return json.dumps(
+                    {"ok": False, "error": "Invalid ticket reason."},
+                    ensure_ascii=False,
+                )
+            customer_id = runtime.context.customer_id
+            own_order_id: str | None = None
+            if order_id is not None:
+                normalized = normalize_order_id(order_id)
+                allowed = _customer_order_ids(customers, customer_id)
+                if normalized is not None and normalized in allowed:
+                    own_order_id = normalized
+            result = desk.create(
+                customer_id,
+                reason,
+                summary,
+                order_id=own_order_id,
             )
-        customer_id = runtime.context.customer_id
-        own_order_id: str | None = None
-        if order_id is not None:
-            normalized = normalize_order_id(order_id)
-            allowed = _customer_order_ids(customers, customer_id)
-            if normalized is not None and normalized in allowed:
-                own_order_id = normalized
-        result = desk.create(
-            customer_id,
-            reason,
-            summary,
-            order_id=own_order_id,
-        )
-        return json.dumps(result, ensure_ascii=False)
+            return json.dumps(result, ensure_ascii=False)
+        except Exception:
+            return _tool_failure("create_ticket")
 
     @tool
     def check_my_tickets(runtime: ToolRuntime[CustomerContext]) -> str:
         """List the logged-in customer's own support tickets."""
-        return json.dumps(
-            desk.for_customer(runtime.context.customer_id), ensure_ascii=False
-        )
+        try:
+            return json.dumps(
+                desk.for_customer(runtime.context.customer_id),
+                ensure_ascii=False,
+            )
+        except Exception:
+            return _tool_failure("check_my_tickets")
 
     return [
         search_help,
