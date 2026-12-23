@@ -1,4 +1,4 @@
-"""Setup tests for S1 to S7."""
+"""Setup tests for Phase 1 S1 to S7 and Phase 2 P3/P4."""
 
 from __future__ import annotations
 
@@ -10,9 +10,11 @@ from langchain.agents import create_agent
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
+from langchain_google_genai import GoogleGenerativeAIEmbeddings
+from qdrant_client import QdrantClient
 
 from copilot import config
-from tests.fakes import FakeChatModel
+from tests.fakes import FakeChatModel, fake_embeddings, memory_qdrant
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
@@ -95,3 +97,59 @@ def test_S4_get_model_requires_key_and_model(
 
     with pytest.raises(RuntimeError, match="MODEL"):
         config.get_model()
+
+
+def test_P3_get_embeddings_uses_embedding_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(config, "load_dotenv", lambda *args, **kwargs: None)
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    monkeypatch.setenv("EMBEDDING_MODEL", "gemini-embedding-001")
+    monkeypatch.setenv("EMBEDDING_DIM", "768")
+
+    embeddings = config.get_embeddings()
+
+    assert isinstance(embeddings, GoogleGenerativeAIEmbeddings)
+    assert embeddings.model == "gemini-embedding-001"
+    assert embeddings.output_dimensionality == 768
+    assert embeddings.task_type is None
+
+
+def test_P3_get_vector_client_uses_local_path_when_url_empty(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(config, "load_dotenv", lambda *args, **kwargs: None)
+    local_path = tmp_path / "qdrant_data"
+    monkeypatch.setenv("QDRANT_URL", "")
+    monkeypatch.setenv("QDRANT_API_KEY", "")
+    monkeypatch.setenv("QDRANT_PATH", str(local_path))
+
+    client = config.get_vector_client()
+    try:
+        assert isinstance(client, QdrantClient)
+        assert local_path.exists()
+        assert client.get_collections().collections == []
+    finally:
+        client.close()
+
+
+def test_P4_fake_embeddings_are_deterministic() -> None:
+    embeddings = fake_embeddings()
+
+    first = embeddings.embed_query("refund policy")
+    second = embeddings.embed_query("refund policy")
+    other = embeddings.embed_query("delivery times")
+
+    assert len(first) == 64
+    assert first == second
+    assert first != other
+
+
+def test_P4_memory_qdrant_is_in_memory() -> None:
+    client = memory_qdrant()
+    try:
+        assert isinstance(client, QdrantClient)
+        assert client.get_collections().collections == []
+    finally:
+        client.close()

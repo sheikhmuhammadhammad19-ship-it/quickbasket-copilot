@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import uuid
 from collections.abc import Callable, Sequence
 from pathlib import Path
@@ -214,6 +215,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     subparsers = parser.add_subparsers(dest="command")
 
     subparsers.add_parser("chat", help="Start the staff support chat")
+    subparsers.add_parser(
+        "rebuild-index",
+        help="Rebuild the help center search index",
+    )
     logs_parser = subparsers.add_parser("logs", help="Show the safe log summary")
     logs_parser.add_argument(
         "--last",
@@ -226,6 +231,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(list(argv) if argv is not None else None)
     if args.command == "logs":
         show_logs(last=args.last)
+        return 0
+    if args.command == "rebuild-index":
+        from copilot import config
+        from copilot.knowledge import build_index
+
+        embeddings = config.get_embeddings()
+        client = config.get_vector_client()
+        try:
+            collection = (
+                os.getenv("QDRANT_COLLECTION", "quickbasket_help").strip()
+                or "quickbasket_help"
+            )
+            counts = build_index(
+                client,
+                embeddings,
+                collection=collection,
+            )
+            print(f"Pages: {counts['pages']}")
+            print(f"Chunks: {counts['chunks']}")
+        finally:
+            client.close()
         return 0
     if args.command != "chat":
         parser.print_help()
