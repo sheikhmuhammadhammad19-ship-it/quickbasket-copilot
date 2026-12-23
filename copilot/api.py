@@ -2,16 +2,26 @@
 
 from __future__ import annotations
 
+import os
 import secrets
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from copilot.customer_agent import check_login, load_customers
+from copilot.customer_agent import (
+    build_customer_agent,
+    chat_once,
+    check_login,
+    load_customers,
+)
+from copilot.logs import log_event
 
 _WRONG_LOGIN_DETAIL = "Wrong customer ID or digits."
+_INVALID_TOKEN_DETAIL = "Invalid or missing session token."
 
 
 class LoginRequest(BaseModel):
@@ -19,6 +29,21 @@ class LoginRequest(BaseModel):
 
     customer_id: str
     last4: str
+
+
+class ChatRequest(BaseModel):
+    """Chat request body with a chat ID and customer message."""
+
+    chat_id: str
+    message: str
+
+
+@dataclass(frozen=True)
+class _Session:
+    """Resolved customer session for a protected request."""
+
+    customer_id: str
+    token: str
 
 
 def create_app(
@@ -45,14 +70,111 @@ def create_app(
     app.state.frontend_origin = frontend_origin
     app.state.max_messages = max_messages
     app.state.sessions: dict[str, str] = {}
+    app.state.agent: Any | None = None
+
+    configured_origin = (
+        frontend_origin
+        if frontend_origin is not None
+        else os.getenv("FRONTEND_ORIGIN", "").strip()
+    )
+    if configured_origin:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=[configured_origin],
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+
+    def get_or_build_agent() -> Any:
+        """Return this app's customer agent, building it once from settings."""
+
+        if app.state.agent is not None:
+            return app.state.agent
+        model = app.state.model
+        if model is None:
+            from copilot.config import get_model
+
+            model = get_model()
+        store = app.state.store
+        if store is None:
+            from copilot.store import Store
+
+            store = Store(data_dir="data")
+        search = app.state.search
+        if search is None:
+            from copilot.config import get_embeddings, get_vector_client
+            from copilot.knowledge import HelpSearch
+
+            collection = (
+                os.getenv("QDRANT_COLLECTION", "quickbasket_help").strip()
+                or "quickbasket_help"
+            )
+            try:
+                min_score = float(os.getenv("MIN_SCORE", "0.6"))
+            except ValueError:
+                min_score = 0.6
+            search = HelpSearch(
+                get_vector_client(),
+                get_embeddings(),
+                collection=collection,
+                min_score=min_score,
+            )
+        app.state.agent = build_customer_agent(
+            model,
+            store,
+            app.state.desk,
+            search,
+            app.state.customers,
+            log_path=app.state.log_path,
+        )
+        return app.state.agent
+
+    def get_or_build_desk() -> Any:
+        """Return this app's ticket desk, building the default if needed."""
+
+        if app.state.desk is None:
+            from copilot.tickets import TicketDesk
+
+            app.state.desk = TicketDesk(
+                db_path=os.getenv("DB_PATH", "db/quickbasket.db")
+            )
+        return app.state.desk
+
+    def require_session(
+        authorization: str | None = Header(default=None),
+    ) -> _Session:
+        """Resolve a valid Bearer token to its customer session or return 401."""
+
+        if not authorization or not authorization.startswith("Bearer "):
+            raise HTTPException(status_code=401, detail=_INVALID_TOKEN_DETAIL)
+        token = authorization[len("Bearer ") :].strip()
+        customer_id = app.state.sessions.get(token) if token else None
+        if not customer_id:
+            raise HTTPException(status_code=401, detail=_INVALID_TOKEN_DETAIL)
+        return _Session(customer_id=customer_id, token=token)
+
+    @app.get("/api/health")
+    def health() -> dict[str, str]:
+        """Report backend health without requiring a session."""
+
+        return {"status": "ok"}
 
     @app.post("/api/login")
     def login(request: LoginRequest) -> dict[str, Any]:
         """Log in with customer ID and last four phone digits."""
 
-        if not check_login(
+        ok = check_login(
             app.state.customers, request.customer_id, request.last4
-        ):
+        )
+        log_event(
+            app.state.log_path,
+            "login",
+            level="INFO" if ok else "WARNING",
+            customer_id=request.customer_id,
+            ok=ok,
+        )
+        if not ok:
             raise HTTPException(status_code=401, detail=_WRONG_LOGIN_DETAIL)
         token = secrets.token_urlsafe(32)
         app.state.sessions[token] = request.customer_id
@@ -61,6 +183,54 @@ def create_app(
             "token": token,
             "customer_id": request.customer_id,
             "name": customer.get("name", ""),
+        }
+
+    @app.post("/api/logout")
+    def logout(session: _Session = Depends(require_session)) -> dict[str, bool]:
+        """Invalidate the current session token."""
+
+        app.state.sessions.pop(session.token, None)
+        return {"ok": True}
+
+    @app.post("/api/chat")
+    def chat(
+        request: ChatRequest, session: _Session = Depends(require_session)
+    ) -> dict[str, Any]:
+        """Send one customer chat message and return the safe reply fields."""
+
+        result = chat_once(
+            get_or_build_agent(),
+            session.customer_id,
+            request.chat_id,
+            request.message,
+        )
+        reply = result.get("reply", "")
+        ticket = result.get("ticket")
+        if isinstance(ticket, dict) and ticket.get("ticket_id"):
+            ticket_id = str(ticket["ticket_id"])
+            status = str(ticket.get("status", "open"))
+            notice = (
+                f"Ticket {ticket_id} is {status}. "
+                "Our team replies within 24 hours."
+            )
+            if not (
+                ticket_id in reply
+                and "Our team replies within 24 hours." in reply
+            ):
+                reply = f"{reply.rstrip()}\n\n{notice}".strip()
+        return {
+            "chat_id": request.chat_id,
+            "reply": reply,
+            "sources": result.get("sources", []),
+            "ticket": ticket,
+        }
+
+    @app.get("/api/tickets")
+    def list_tickets(session: _Session = Depends(require_session)) -> dict[str, Any]:
+        """List only the authenticated customer's own tickets."""
+
+        return {
+            "tickets": get_or_build_desk().for_customer(session.customer_id)
         }
 
     return app
