@@ -9,9 +9,13 @@ from pathlib import Path
 from typing import Any
 
 from langchain.agents import create_agent
+from langchain.agents.middleware import AgentMiddleware, AgentState, Runtime
 from langchain.tools import ToolRuntime, tool
+from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.config import get_config
 
+from copilot.logs import log_event
 from copilot.store import normalize_order_id
 
 CUSTOMER_TOOL_NAMES = [
@@ -331,6 +335,71 @@ Safety:
 """
 
 
+def _thread_id() -> str | None:
+    """Return the current chat thread ID from the run configuration."""
+
+    try:
+        config = get_config()
+    except Exception:
+        return None
+    configurable = config.get("configurable") if isinstance(config, dict) else None
+    if not isinstance(configurable, dict):
+        return None
+    value = configurable.get("thread_id")
+    return str(value) if value is not None else None
+
+
+def _message_text(content: Any) -> str:
+    """Return plain text for a message's content."""
+
+    return content if isinstance(content, str) else str(content)
+
+
+class CustomerChatLogMiddleware(AgentMiddleware):
+    """Log customer chat messages with customer and thread IDs."""
+
+    def __init__(self, log_path: str | Path) -> None:
+        self.log_path = log_path
+
+    def before_agent(
+        self, state: AgentState, runtime: Runtime
+    ) -> dict[str, Any] | None:
+        messages = state.get("messages") or []
+        if not messages:
+            return None
+        last = messages[-1]
+        if not isinstance(last, HumanMessage):
+            return None
+        context = getattr(runtime, "context", None)
+        customer_id = getattr(context, "customer_id", None)
+        fields: dict[str, Any] = {
+            "customer_id": customer_id,
+            "thread_id": _thread_id(),
+            "text": _message_text(last.content),
+        }
+        log_event(self.log_path, "message_in", **fields)
+        return None
+
+    def after_agent(
+        self, state: AgentState, runtime: Runtime
+    ) -> dict[str, Any] | None:
+        messages = state.get("messages") or []
+        if not messages:
+            return None
+        last = messages[-1]
+        if not isinstance(last, AIMessage) or getattr(last, "tool_calls", None):
+            return None
+        context = getattr(runtime, "context", None)
+        customer_id = getattr(context, "customer_id", None)
+        fields: dict[str, Any] = {
+            "customer_id": customer_id,
+            "thread_id": _thread_id(),
+            "text": _message_text(last.content),
+        }
+        log_event(self.log_path, "message_out", **fields)
+        return None
+
+
 def build_customer_agent(
     model: Any,
     store: Any,
@@ -351,7 +420,28 @@ def build_customer_agent(
         system_prompt=_CUSTOMER_INSTRUCTIONS,
         context_schema=CustomerContext,
         checkpointer=checkpointer,
+        middleware=[CustomerChatLogMiddleware(log_path)],
     )
+
+
+def _parse_tool_payload(content: Any) -> Any:
+    """Parse a tool message's JSON payload, returning it unchanged on failure."""
+
+    if not isinstance(content, str):
+        return content
+    try:
+        return json.loads(content)
+    except ValueError:
+        return content
+
+
+def _current_turn(messages: list[Any]) -> list[Any]:
+    """Return only the messages produced for the latest customer message."""
+
+    for index in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[index], HumanMessage):
+            return messages[index:]
+    return messages
 
 
 def chat_once(
@@ -362,33 +452,56 @@ def chat_once(
 ) -> dict[str, Any]:
     """Run one customer message in the customer's own chat thread."""
 
+    thread_id = f"{customer_id}:{chat_id}"
     result = agent.invoke(
         {"messages": [{"role": "user", "content": message}]},
-        config={"configurable": {"thread_id": f"{customer_id}:{chat_id}"}},
+        config={"configurable": {"thread_id": thread_id}},
         context=CustomerContext(customer_id=customer_id),
     )
-    messages = result.get("messages", []) if isinstance(result, dict) else []
+    all_messages = result.get("messages", []) if isinstance(result, dict) else []
+    messages = _current_turn(list(all_messages))
     reply = ""
     for item in reversed(messages):
-        content = getattr(item, "content", "")
-        if getattr(item, "type", "") == "ai" and not getattr(
-            item, "tool_calls", None
+        if (
+            isinstance(item, AIMessage)
+            and not getattr(item, "tool_calls", None)
         ):
-            reply = content if isinstance(content, str) else str(content)
+            reply = _message_text(item.content)
             break
     sources: list[str] = []
+    ticket: dict[str, str] | None = None
     for item in messages:
-        if not isinstance(item, dict) and getattr(item, "type", "") == "tool":
-            if getattr(item, "name", None) != "search_help":
-                continue
-            try:
-                payload = json.loads(str(getattr(item, "content", "")))
-            except (TypeError, ValueError):
-                continue
-            if not isinstance(payload, dict) or not payload.get("found"):
+        if getattr(item, "type", "") != "tool":
+            continue
+        name = getattr(item, "name", None)
+        payload = _parse_tool_payload(getattr(item, "content", ""))
+        if name == "search_help" and isinstance(payload, dict):
+            if not payload.get("found"):
                 continue
             for result_item in payload.get("results", []):
-                source = result_item.get("source") if isinstance(result_item, dict) else None
-                if isinstance(source, str) and source and source not in sources:
+                source = (
+                    result_item.get("source")
+                    if isinstance(result_item, dict)
+                    else None
+                )
+                if (
+                    isinstance(source, str)
+                    and source
+                    and source not in sources
+                ):
                     sources.append(source)
-    return {"reply": reply, "sources": sources, "ticket": None}
+            continue
+        if name == "create_ticket" and isinstance(payload, dict):
+            if payload.get("ok") and payload.get("ticket_id"):
+                ticket = {
+                    "ticket_id": str(payload["ticket_id"]),
+                    "status": str(payload.get("status", "open")),
+                }
+            continue
+        if name == "request_refund" and isinstance(payload, dict):
+            if payload.get("result") == "ticket" and payload.get("ticket_id"):
+                ticket = {
+                    "ticket_id": str(payload["ticket_id"]),
+                    "status": str(payload.get("status", "open")),
+                }
+    return {"reply": reply, "sources": sources, "ticket": ticket}
