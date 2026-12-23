@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import os
+import sys
 from datetime import date
 
 from dotenv import load_dotenv
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
 from langchain_core.rate_limiters import InMemoryRateLimiter
+from langchain_google_genai import GoogleGenerativeAIEmbeddings
+from qdrant_client import QdrantClient
 
 
 def _required_setting(name: str) -> str:
@@ -68,8 +71,69 @@ def store_today() -> str:
     return value
 
 
+def _embedding_dim() -> int:
+    """Read and validate the embedding size setting."""
+    raw_value = os.getenv("EMBEDDING_DIM", "768").strip() or "768"
+    try:
+        value = int(raw_value)
+    except ValueError as exc:
+        raise RuntimeError("EMBEDDING_DIM must be a whole number.") from exc
+    if value < 1:
+        raise RuntimeError("EMBEDDING_DIM must be at least 1.")
+    return value
+
+
+def get_embeddings() -> GoogleGenerativeAIEmbeddings:
+    """Create the configured embedding model without setting ``task_type``."""
+    load_dotenv()
+    model_name = _required_setting("EMBEDDING_MODEL")
+    if model_name.startswith("fastembed:"):
+        raise RuntimeError(
+            "FastEmbed embeddings need the optional fastembed package. "
+            "Ask the lead before installing it."
+        )
+    _required_setting("GOOGLE_API_KEY")
+    return GoogleGenerativeAIEmbeddings(
+        model=model_name,
+        output_dimensionality=_embedding_dim(),
+    )
+
+
+def get_vector_client() -> QdrantClient:
+    """Create a Qdrant client for the cloud when configured, else the local folder."""
+    load_dotenv()
+    url = os.getenv("QDRANT_URL", "").strip()
+    if url:
+        api_key = os.getenv("QDRANT_API_KEY", "").strip() or None
+        return QdrantClient(url=url, api_key=api_key)
+
+    path = os.getenv("QDRANT_PATH", "qdrant_data").strip() or "qdrant_data"
+    return QdrantClient(path=path)
+
+
+def _rag_check() -> None:
+    """Check one real embedding and the configured Qdrant connection."""
+    client = get_vector_client()
+    try:
+        vector = get_embeddings().embed_query("QuickBasket")
+        print(f"Embedding length: {len(vector)}")
+        client.get_collections()
+        print("Qdrant OK")
+    finally:
+        client.close()
+
+
 def _main() -> None:
-    """Make one real model call and print the reply."""
+    """Run the requested manual check."""
+    if len(sys.argv) > 1:
+        if sys.argv[1] == "rag":
+            try:
+                _rag_check()
+            except Exception as exc:
+                raise SystemExit(f"RAG check failed: {exc}") from exc
+            return
+        raise SystemExit(f"Unknown command: {sys.argv[1]}")
+
     try:
         reply = get_model().invoke("Reply with exactly: QuickBasket model check OK")
     except Exception as exc:

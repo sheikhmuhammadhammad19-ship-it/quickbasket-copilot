@@ -6,11 +6,13 @@ from collections.abc import Sequence
 from typing import Any
 
 from langchain_core.callbacks import CallbackManagerForLLMRun
+from langchain_core.embeddings import DeterministicFakeEmbedding
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import Runnable, RunnableLambda
 from pydantic import Field, PrivateAttr
+from qdrant_client import QdrantClient
 
 
 class FakeChatModel(BaseChatModel):
@@ -90,3 +92,13 @@ class FakeChatModel(BaseChatModel):
             return parsed
 
         return RunnableLambda(_parse)
+
+
+def fake_embeddings() -> DeterministicFakeEmbedding:
+    """Return deterministic 64-number embeddings for offline tests."""
+    return DeterministicFakeEmbedding(size=64)
+
+
+def memory_qdrant() -> QdrantClient:
+    """Return an isolated in-memory Qdrant client for offline tests."""
+    return QdrantClient(":memory:")
