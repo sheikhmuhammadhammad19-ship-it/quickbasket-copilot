@@ -1,0 +1,205 @@
+"""SQLite-backed ticket desk for QuickBasket customer tickets (Feature 6)."""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Iterator
+
+
+class TicketDesk:
+    """Ticket desk saved in SQLite, with isolated in-memory desks for tests."""
+
+    def __init__(self, db_path: str | Path = ":memory:") -> None:
+        """Open the configured database and make sure the tables exist."""
+        self.db_path = str(db_path)
+        self._memory_conn: sqlite3.Connection | None = None
+        with self._db():
+            pass
+
+    @staticmethod
+    def _create_schema(conn: sqlite3.Connection) -> None:
+        """Create the customer ticket table when it is missing."""
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS tickets (
+                ticket_id TEXT PRIMARY KEY,
+                customer_id TEXT NOT NULL,
+                order_id TEXT,
+                category TEXT NOT NULL,
+                priority TEXT NOT NULL,
+                status TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                chat_summary TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                staff_reply TEXT NOT NULL DEFAULT '',
+                internal_note TEXT NOT NULL DEFAULT '',
+                refund_sku TEXT,
+                refund_amount INTEGER,
+                refund_reason TEXT
+            )
+            """
+        )
+
+    @contextmanager
+    def _db(self) -> Iterator[sqlite3.Connection]:
+        """Yield a SQLite connection for this desk's database path."""
+        if self.db_path == ":memory:":
+            if self._memory_conn is None:
+                self._memory_conn = sqlite3.connect(
+                    ":memory:", check_same_thread=False
+                )
+                self._memory_conn.row_factory = sqlite3.Row
+                self._create_schema(self._memory_conn)
+                self._memory_conn.commit()
+            try:
+                yield self._memory_conn
+                self._memory_conn.commit()
+            except Exception:
+                self._memory_conn.rollback()
+                raise
+            return
+        path = Path(self.db_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(path), check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        try:
+            self._create_schema(conn)
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    @staticmethod
+    def _now() -> str:
+        """Return the current local timestamp as an ISO string."""
+        return datetime.now().isoformat(timespec="seconds")
+
+    @staticmethod
+    def _next_ticket_id(conn: sqlite3.Connection) -> str:
+        """Derive the next ticket number from the saved rows."""
+        highest = 0
+        for row in conn.execute("SELECT ticket_id FROM tickets").fetchall():
+            match = re.fullmatch(r"T-(\d+)", str(row["ticket_id"]))
+            if match is not None:
+                highest = max(highest, int(match.group(1)))
+        return f"T-{highest + 1:04d}"
+
+    def create(
+        self,
+        customer_id: str,
+        reason: str,
+        summary: str,
+        category: str = "other",
+        priority: str | None = None,
+        order_id: str | None = None,
+        chat_summary: str = "",
+        refund: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Create and save a ticket, returning its number, status and whether it existed."""
+        refund_sku: str | None = None
+        refund_amount: int | None = None
+        refund_reason: str | None = None
+        if isinstance(refund, dict):
+            refund_sku = refund.get("sku")
+            refund_amount = refund.get("amount")
+            refund_reason = refund.get("refund_reason")
+        now = self._now()
+        resolved_priority = (priority or "normal").strip().lower()
+        with self._db() as conn:
+            ticket_id = self._next_ticket_id(conn)
+            conn.execute(
+                """
+                INSERT INTO tickets (
+                    ticket_id, customer_id, order_id, category, priority,
+                    status, reason, summary, chat_summary, created_at,
+                    updated_at, staff_reply, internal_note, refund_sku,
+                    refund_amount, refund_reason
+                )
+                VALUES (?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, '', '', ?, ?, ?)
+                """,
+                (
+                    ticket_id,
+                    customer_id,
+                    order_id,
+                    category,
+                    resolved_priority,
+                    reason,
+                    summary,
+                    chat_summary,
+                    now,
+                    now,
+                    refund_sku,
+                    refund_amount,
+                    refund_reason,
+                ),
+            )
+        return {
+            "ok": True,
+            "ticket_id": ticket_id,
+            "status": "open",
+            "existing": False,
+        }
+
+    def get(self, ticket_id: str) -> dict[str, Any] | None:
+        """Return every saved field of a ticket, or ``None`` when unknown."""
+        with self._db() as conn:
+            row = conn.execute(
+                "SELECT * FROM tickets WHERE ticket_id = ?", (ticket_id,)
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def open_tickets(self) -> list[dict[str, Any]]:
+        """Return tickets that are not resolved or closed, oldest first."""
+        with self._db() as conn:
+            rows = conn.execute(
+                "SELECT * FROM tickets WHERE status NOT IN ('resolved', 'closed') "
+                "ORDER BY ticket_id"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def add_note(self, ticket_id: str, text: str) -> dict[str, Any]:
+        """Append text to a ticket's internal note."""
+        with self._db() as conn:
+            row = conn.execute(
+                "SELECT internal_note FROM tickets WHERE ticket_id = ?",
+                (ticket_id,),
+            ).fetchone()
+            if row is None:
+                return {"ok": False, "error": "Ticket not found."}
+            existing = row["internal_note"] or ""
+            note = f"{existing}\n{text}" if existing else text
+            conn.execute(
+                "UPDATE tickets SET internal_note = ?, updated_at = ? "
+                "WHERE ticket_id = ?",
+                (note, self._now(), ticket_id),
+            )
+        return {"ok": True}
+
+    def reply(self, ticket_id: str, text: str) -> dict[str, Any]:
+        """Save a staff reply and set the ticket to waiting on the customer."""
+        with self._db() as conn:
+            row = conn.execute(
+                "SELECT status FROM tickets WHERE ticket_id = ?", (ticket_id,)
+            ).fetchone()
+            if row is None:
+                return {"ok": False, "error": "Ticket not found."}
+            if row["status"] in {"resolved", "closed"}:
+                return {
+                    "ok": False,
+                    "error": "Cannot reply to a resolved or closed ticket.",
+                }
+            conn.execute(
+                "UPDATE tickets SET staff_reply = ?, status = "
+                "'waiting_on_customer', updated_at = ? WHERE ticket_id = ?",
+                (text, self._now(), ticket_id),
+            )
+        return {"ok": True, "status": "waiting_on_customer"}
