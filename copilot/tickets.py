@@ -9,6 +9,41 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
 
+from copilot.safety import mask_pii
+
+STATUSES = frozenset(
+    {"open", "in_progress", "waiting_on_customer", "resolved", "closed"}
+)
+MOVES: dict[str, frozenset[str]] = {
+    "open": frozenset({"in_progress", "waiting_on_customer", "resolved"}),
+    "in_progress": frozenset({"waiting_on_customer", "resolved"}),
+    "waiting_on_customer": frozenset({"in_progress", "resolved"}),
+    "resolved": frozenset({"closed", "in_progress"}),
+    "closed": frozenset(),
+}
+_PRIORITY_ORDER = {"low": 0, "normal": 1, "high": 2, "urgent": 3}
+_PRIORITY_BY_REASON = {
+    "not_found": "normal",
+    "asked_for_human": "normal",
+    "refund_review": "high",
+    "safety": "urgent",
+    "legal": "high",
+    "chat_flagged": "high",
+    "tool_error": "normal",
+}
+_CATEGORIES = frozenset(
+    {
+        "order_status",
+        "refund",
+        "delivery_problem",
+        "product_question",
+        "complaint",
+        "other",
+    }
+)
+_SUMMARY_LIMIT = 200
+_CHAT_SUMMARY_LIMIT = 500
+
 
 class TicketDesk:
     """Ticket desk saved in SQLite, with isolated in-memory desks for tests."""
@@ -105,6 +140,32 @@ class TicketDesk:
         refund: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Create and save a ticket, returning its number, status and whether it existed."""
+        if not isinstance(summary, str) or not summary.strip():
+            return {"ok": False, "error": "Ticket summary is required."}
+        if len(summary) > _SUMMARY_LIMIT:
+            return {
+                "ok": False,
+                "error": "Ticket summary must be at most 200 characters.",
+            }
+        if not isinstance(category, str):
+            return {"ok": False, "error": "Invalid ticket category."}
+        normalized_category = category.strip().lower()
+        if normalized_category not in _CATEGORIES:
+            return {"ok": False, "error": "Invalid ticket category."}
+        default_priority = _PRIORITY_BY_REASON.get(reason, "normal")
+        given_priority = default_priority
+        if priority is not None:
+            if not isinstance(priority, str):
+                return {"ok": False, "error": "Invalid ticket priority."}
+            given_priority = priority.strip().lower()
+            if given_priority not in _PRIORITY_ORDER:
+                return {"ok": False, "error": "Invalid ticket priority."}
+        resolved_priority = max(
+            (default_priority, given_priority), key=_PRIORITY_ORDER.__getitem__
+        )
+        stored_chat_summary = (
+            mask_pii(chat_summary) if isinstance(chat_summary, str) else ""
+        )[:_CHAT_SUMMARY_LIMIT]
         refund_sku: str | None = None
         refund_amount: int | None = None
         refund_reason: str | None = None
@@ -113,7 +174,6 @@ class TicketDesk:
             refund_amount = refund.get("amount")
             refund_reason = refund.get("refund_reason")
         now = self._now()
-        resolved_priority = (priority or "normal").strip().lower()
         with self._db() as conn:
             ticket_id = self._next_ticket_id(conn)
             conn.execute(
@@ -130,11 +190,11 @@ class TicketDesk:
                     ticket_id,
                     customer_id,
                     order_id,
-                    category,
+                    normalized_category,
                     resolved_priority,
                     reason,
                     summary,
-                    chat_summary,
+                    stored_chat_summary,
                     now,
                     now,
                     refund_sku,
@@ -165,6 +225,33 @@ class TicketDesk:
                 "ORDER BY ticket_id"
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def set_status(self, ticket_id: str, status: str) -> dict[str, Any]:
+        """Change a ticket's status when the T3 move table allows it."""
+        normalized_status = status.strip().lower() if isinstance(status, str) else ""
+        if normalized_status not in STATUSES:
+            return {"ok": False, "error": "Invalid ticket status."}
+        with self._db() as conn:
+            row = conn.execute(
+                "SELECT status FROM tickets WHERE ticket_id = ?", (ticket_id,)
+            ).fetchone()
+            if row is None:
+                return {"ok": False, "error": "Ticket not found."}
+            current = row["status"]
+            if normalized_status not in MOVES.get(current, frozenset()):
+                return {
+                    "ok": False,
+                    "error": (
+                        f"Cannot change ticket status from {current} "
+                        f"to {normalized_status}."
+                    ),
+                }
+            conn.execute(
+                "UPDATE tickets SET status = ?, updated_at = ? "
+                "WHERE ticket_id = ?",
+                (normalized_status, self._now(), ticket_id),
+            )
+        return {"ok": True}
 
     def add_note(self, ticket_id: str, text: str) -> dict[str, Any]:
         """Append text to a ticket's internal note."""
