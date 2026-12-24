@@ -216,6 +216,34 @@ class TicketDesk:
             refund_reason = refund.get("refund_reason")
         now = self._now()
         with self._db() as conn:
+            existing_row = self._find_open_duplicate(
+                conn, customer_id, reason, order_id
+            )
+            if existing_row is not None:
+                existing_id = str(existing_row["ticket_id"])
+                existing_priority = str(existing_row["priority"])
+                raised_priority = max(
+                    (existing_priority, resolved_priority),
+                    key=_PRIORITY_ORDER.get,
+                )
+                note_line = f"Additional handover ({reason}): {summary}"
+                previous_note = existing_row["internal_note"] or ""
+                note = (
+                    f"{previous_note}\n{note_line}"
+                    if previous_note
+                    else note_line
+                )
+                conn.execute(
+                    "UPDATE tickets SET priority = ?, internal_note = ?, "
+                    "updated_at = ? WHERE ticket_id = ?",
+                    (raised_priority, note, now, existing_id),
+                )
+                return {
+                    "ok": True,
+                    "ticket_id": existing_id,
+                    "status": str(existing_row["status"]),
+                    "existing": True,
+                }
             ticket_id = self._next_ticket_id(conn)
             conn.execute(
                 """
@@ -249,6 +277,29 @@ class TicketDesk:
             "status": "open",
             "existing": False,
         }
+
+    @staticmethod
+    def _find_open_duplicate(
+        conn: sqlite3.Connection,
+        customer_id: str,
+        reason: str,
+        order_id: str | None,
+    ) -> sqlite3.Row | None:
+        """Return the open ticket a new ticket should merge into, if any."""
+        if order_id is not None:
+            return conn.execute(
+                "SELECT * FROM tickets WHERE customer_id = ? "
+                "AND status NOT IN ('resolved', 'closed') "
+                "AND order_id = ? ORDER BY ticket_id LIMIT 1",
+                (customer_id, order_id),
+            ).fetchone()
+        return conn.execute(
+            "SELECT * FROM tickets WHERE customer_id = ? "
+            "AND status NOT IN ('resolved', 'closed') "
+            "AND order_id IS NULL AND reason = ? "
+            "ORDER BY ticket_id LIMIT 1",
+            (customer_id, reason),
+        ).fetchone()
 
     def get(self, ticket_id: str) -> dict[str, Any] | None:
         """Return every saved field of a ticket, or ``None`` when unknown."""
