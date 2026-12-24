@@ -8,8 +8,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
 from copilot.customer_agent import (
@@ -145,14 +146,22 @@ def create_app(
             )
         return app.state.desk
 
+    bearer_scheme = HTTPBearer(auto_error=False)
+
     def require_session(
-        authorization: str | None = Header(default=None),
+        credentials: HTTPAuthorizationCredentials | None = Depends(
+            bearer_scheme
+        ),
     ) -> _Session:
         """Resolve a valid Bearer token to its customer session or return 401."""
 
-        if not authorization or not authorization.startswith("Bearer "):
+        if (
+            credentials is None
+            or credentials.scheme.lower() != "bearer"
+            or not credentials.credentials.strip()
+        ):
             raise HTTPException(status_code=401, detail=_INVALID_TOKEN_DETAIL)
-        token = authorization[len("Bearer ") :].strip()
+        token = credentials.credentials.strip()
         customer_id = app.state.sessions.get(token) if token else None
         if not customer_id:
             raise HTTPException(status_code=401, detail=_INVALID_TOKEN_DETAIL)
@@ -163,6 +172,12 @@ def create_app(
         """Report backend health without requiring a session."""
 
         return {"status": "ok"}
+
+    @app.get("/health", include_in_schema=False)
+    def health_alias() -> dict[str, str]:
+        """Compatibility health route for platform health checks."""
+
+        return health()
 
     @app.post("/api/login")
     def login(request: LoginRequest) -> dict[str, Any]:
