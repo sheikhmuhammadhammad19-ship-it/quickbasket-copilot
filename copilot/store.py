@@ -328,6 +328,14 @@ class Store:
         item, amount, message = self._validate_refund(order_id, sku, reason)
         if item is None:
             return {"eligible": False, "amount": 0, "message": message}
+        normalized_order_id = normalize_order_id(order_id)
+        line_key = (normalized_order_id, item["sku"].upper())
+        if line_key in self.refunded_lines:
+            return {
+                "eligible": False,
+                "amount": 0,
+                "message": "This item line has already been refunded.",
+            }
         return {"eligible": True, "amount": amount, "message": message}
 
     def issue_refund(self, order_id: str, sku: str, reason: str) -> dict:
