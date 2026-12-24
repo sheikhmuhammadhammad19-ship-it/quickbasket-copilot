@@ -1,7 +1,7 @@
 # Spec: Tickets, handover and staff desk
 
 - Feature: 06 Tickets, handover and staff desk
-- Status: Draft
+- Status: Done
 
 > A spec says WHAT and WHY. No code, file names or libraries.
 
