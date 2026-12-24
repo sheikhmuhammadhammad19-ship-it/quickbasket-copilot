@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from copilot.safety import mask_pii
+from copilot.triage import LEGAL_WORDS, SAFETY_WORDS
 
 STATUSES = frozenset(
     {"open", "in_progress", "waiting_on_customer", "resolved", "closed"}
@@ -21,8 +22,7 @@ MOVES: dict[str, frozenset[str]] = {
     "resolved": frozenset({"closed", "in_progress"}),
     "closed": frozenset(),
 }
-_PRIORITY_ORDER = {"low": 0, "normal": 1, "high": 2, "urgent": 3}
-_PRIORITY_BY_REASON = {
+REASONS: dict[str, str] = {
     "not_found": "normal",
     "asked_for_human": "normal",
     "refund_review": "high",
@@ -31,6 +31,19 @@ _PRIORITY_BY_REASON = {
     "chat_flagged": "high",
     "tool_error": "normal",
 }
+_PRIORITY_ORDER = {"low": 0, "normal": 1, "high": 2, "urgent": 3}
+_PERSON_PHRASES: tuple[str, ...] = (
+    "human",
+    "real person",
+    "talk to someone",
+    "talk to a person",
+    "customer care",
+    "manager",
+    "agent se baat",
+    "insaan se baat",
+    "kisi se baat",
+    "banday se baat",
+)
 _CATEGORIES = frozenset(
     {
         "order_status",
@@ -43,6 +56,34 @@ _CATEGORIES = frozenset(
 )
 _SUMMARY_LIMIT = 200
 _CHAT_SUMMARY_LIMIT = 500
+
+
+def _contains_whole_phrase(text: str, phrases: tuple[str, ...]) -> bool:
+    """Return True when normalized text contains one phrase as whole words."""
+    normalized = " ".join(text.lower().split())
+    for phrase in phrases:
+        pattern = rf"(?<!\w){re.escape(phrase)}(?!\w)"
+        if re.search(pattern, normalized):
+            return True
+    return False
+
+
+def detect_handover(text: str) -> str | None:
+    """Return the handover reason for a message, or ``None``.
+
+    Safety words (R21) win over legal or public complaint words (R22), which
+    win over a request for a person (T5). Matching ignores capitals and extra
+    spaces, and safety/legal words match only as whole words.
+    """
+    if not isinstance(text, str):
+        return None
+    if _contains_whole_phrase(text, SAFETY_WORDS):
+        return "safety"
+    if _contains_whole_phrase(text, LEGAL_WORDS):
+        return "legal"
+    if _contains_whole_phrase(text, _PERSON_PHRASES):
+        return "asked_for_human"
+    return None
 
 
 class TicketDesk:
@@ -152,7 +193,7 @@ class TicketDesk:
         normalized_category = category.strip().lower()
         if normalized_category not in _CATEGORIES:
             return {"ok": False, "error": "Invalid ticket category."}
-        default_priority = _PRIORITY_BY_REASON.get(reason, "normal")
+        default_priority = REASONS.get(reason, "normal")
         given_priority = default_priority
         if priority is not None:
             if not isinstance(priority, str):

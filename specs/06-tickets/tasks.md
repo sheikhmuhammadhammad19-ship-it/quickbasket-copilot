@@ -9,7 +9,7 @@
 - [x] 3 (T2, T3) Write `test_T2_a` to `test_T2_c` and `test_T3_a` to `test_T3_c`. | Files: tests/test_tickets.py | Done when: all six tests exist and fail because fields and status rules are missing.
 - [x] 4 (T2, T3) Implement T2 fields, summary and chat-summary validation and masking, timestamps, refund fields, `STATUSES`, `MOVES` and `set_status`. | Files: copilot/tickets.py | Done when: the six T2/T3 tests pass.
 - [x] 5 (T4, T5) Write `test_T4_a` to `test_T4_h` and `test_T5_a` to `test_T5_b`. | Files: tests/test_tickets.py | Done when: all ten tests exist and fail because handover detection is missing.
-- [ ] 6 (T4, T5) Implement `REASONS` and `detect_handover` with safety, legal and person order, whole-word R21/R22 matching and T5 phrases. | Files: copilot/tickets.py, copilot/triage.py | Done when: the ten T4/T5 tests pass.
+- [x] 6 (T4, T5) Implement `REASONS` and `detect_handover` with safety, legal and person order, whole-word R21/R22 matching and T5 phrases. | Files: copilot/tickets.py, copilot/triage.py | Done when: the ten T4/T5 tests pass.
 - [ ] 7 (X4, T6) Write `test_X4_a`, `test_X4_b` and `test_T6_a` to `test_T6_d` using scripted triage results and a failing triage fake. | Files: tests/test_tickets.py | Done when: all six tests exist and fail because triage is missing.
 - [ ] 8 (X4, T6) Implement `TicketTriage`, `apply_priority_rules`, `triage_message` and the fallback wrapper; merge triage priority with reason priority through `TicketDesk.create`. | Files: copilot/triage.py, copilot/tickets.py | Done when: the six X4/T6 tests pass.
 - [ ] 9 (T7) Write `test_T7_a` to `test_T7_e`. | Files: tests/test_tickets.py | Done when: all five tests exist and fail because duplicate merging is missing.
