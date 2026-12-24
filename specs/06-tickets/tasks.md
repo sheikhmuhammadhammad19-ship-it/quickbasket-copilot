@@ -6,7 +6,7 @@
 
 - [x] 1 (T1, X3) Write `test_T1_a`, `test_T1_b`, `test_X3_a`, `test_X3_b`, `test_X3_c` in `tests/test_tickets.py`, using temporary SQLite paths. | Files: tests/test_tickets.py | Done when: all five tests exist and fail because persistence is missing.
 - [x] 2 (T1, X3) Create the SQLite-backed ticket and store persistence foundation, tables and numbering; keep `db_path=None` in-memory. | Files: copilot/tickets.py, copilot/store.py | Done when: the five T1/X3 tests pass.
-- [ ] 3 (T2, T3) Write `test_T2_a` to `test_T2_c` and `test_T3_a` to `test_T3_c`. | Files: tests/test_tickets.py | Done when: all six tests exist and fail because fields and status rules are missing.
+- [x] 3 (T2, T3) Write `test_T2_a` to `test_T2_c` and `test_T3_a` to `test_T3_c`. | Files: tests/test_tickets.py | Done when: all six tests exist and fail because fields and status rules are missing.
 - [ ] 4 (T2, T3) Implement T2 fields, summary and chat-summary validation and masking, timestamps, refund fields, `STATUSES`, `MOVES` and `set_status`. | Files: copilot/tickets.py | Done when: the six T2/T3 tests pass.
 - [ ] 5 (T4, T5) Write `test_T4_a` to `test_T4_h` and `test_T5_a` to `test_T5_b`. | Files: tests/test_tickets.py | Done when: all ten tests exist and fail because handover detection is missing.
 - [ ] 6 (T4, T5) Implement `REASONS` and `detect_handover` with safety, legal and person order, whole-word R21/R22 matching and T5 phrases. | Files: copilot/tickets.py, copilot/triage.py | Done when: the ten T4/T5 tests pass.
