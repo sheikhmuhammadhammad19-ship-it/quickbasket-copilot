@@ -25,6 +25,7 @@ from langgraph.config import get_config
 from copilot.logs import log_event
 from copilot.safety import check_input
 from copilot.store import normalize_order_id
+from copilot.tickets import REASONS
 from copilot.triage import safe_triage_message
 
 CUSTOMER_TOOL_NAMES = [
@@ -337,6 +338,14 @@ def _build_tools(
                         },
                         ensure_ascii=False,
                     )
+                log_event(
+                    log_path,
+                    "refund_paid",
+                    customer_id=customer_id,
+                    thread_id=_thread_id(),
+                    refund_id=issued["refund_id"],
+                    amount=issued["amount"],
+                )
                 return json.dumps(
                     {
                         "result": "paid",
@@ -381,6 +390,32 @@ def _build_tools(
                         ),
                     },
                     ensure_ascii=False,
+                )
+            log_event(
+                log_path,
+                "refund_ticket",
+                customer_id=customer_id,
+                thread_id=_thread_id(),
+                ticket_id=ticket["ticket_id"],
+                amount=amount,
+            )
+            if not ticket.get("existing"):
+                stored = desk.get(str(ticket["ticket_id"]))
+                stored_priority = (
+                    stored.get("priority")
+                    if isinstance(stored, dict)
+                    else None
+                )
+                log_event(
+                    log_path,
+                    "ticket_created",
+                    customer_id=customer_id,
+                    thread_id=_thread_id(),
+                    ticket_id=ticket["ticket_id"],
+                    reason="refund_review",
+                    priority=stored_priority
+                    or priority
+                    or REASONS.get("refund_review", "high"),
                 )
             return json.dumps(
                 {
@@ -448,6 +483,34 @@ def _build_tools(
                 order_id=own_order_id or triaged_order_id,
                 chat_summary=summary,
             )
+            if result.get("ok"):
+                ticket_id = str(result["ticket_id"])
+                stored = desk.get(ticket_id)
+                stored_priority = (
+                    stored.get("priority")
+                    if isinstance(stored, dict)
+                    else None
+                )
+                if not result.get("existing"):
+                    log_event(
+                        log_path,
+                        "ticket_created",
+                        customer_id=customer_id,
+                        thread_id=_thread_id(),
+                        ticket_id=ticket_id,
+                        reason=reason,
+                        priority=stored_priority
+                        or priority
+                        or REASONS.get(reason, "normal"),
+                    )
+                log_event(
+                    log_path,
+                    "escalated",
+                    customer_id=customer_id,
+                    thread_id=_thread_id(),
+                    reason=reason,
+                    ticket_id=ticket_id,
+                )
             return json.dumps(result, ensure_ascii=False)
 
         args: dict[str, Any] = {"summary": summary, "reason": reason}

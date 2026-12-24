@@ -294,6 +294,8 @@ class TicketDesk:
                 "AND order_id = ? ORDER BY ticket_id LIMIT 1",
                 (customer_id, order_id),
             ).fetchone()
+        if reason == "not_found":
+            return None
         return conn.execute(
             "SELECT * FROM tickets WHERE customer_id = ? "
             "AND status NOT IN ('resolved', 'closed') "
@@ -330,11 +332,12 @@ class TicketDesk:
         ]
 
     def open_tickets(self) -> list[dict[str, Any]]:
-        """Return tickets that are not resolved or closed, oldest first."""
+        """Return open tickets with urgent first, then oldest first."""
         with self._db() as conn:
             rows = conn.execute(
                 "SELECT * FROM tickets WHERE status NOT IN ('resolved', 'closed') "
-                "ORDER BY ticket_id"
+                "ORDER BY CASE WHEN priority = 'urgent' THEN 0 ELSE 1 END, "
+                "ticket_id"
             ).fetchall()
         return [dict(row) for row in rows]
 
@@ -402,3 +405,65 @@ class TicketDesk:
                 (text, self._now(), ticket_id),
             )
         return {"ok": True, "status": "waiting_on_customer"}
+
+
+def approve_refund_ticket(
+    desk: Any, store: Any, ticket_id: str
+) -> dict[str, Any]:
+    """Recheck every refund rule and pay; resolve only when payment succeeds."""
+    ticket = desk.get(ticket_id)
+    if ticket is None:
+        return {"ok": False, "error": "Ticket not found."}
+    if ticket.get("status") in {"resolved", "closed"}:
+        return {
+            "ok": False,
+            "error": "Ticket is already resolved or closed.",
+        }
+    order_id = ticket.get("order_id")
+    sku = ticket.get("refund_sku")
+    refund_reason = ticket.get("refund_reason")
+    if not order_id or not sku or not refund_reason:
+        return {"ok": False, "error": "Ticket is not a refund ticket."}
+    issued = store.issue_refund(order_id, sku, refund_reason)
+    if not issued.get("ok"):
+        return {
+            "ok": False,
+            "error": issued.get("error", "Refund could not be paid."),
+        }
+    status_result = desk.set_status(ticket_id, "resolved")
+    if not status_result.get("ok"):
+        return {
+            "ok": False,
+            "error": status_result.get(
+                "error", "Ticket could not be resolved."
+            ),
+        }
+    return {
+        "ok": True,
+        "refund_id": issued.get("refund_id"),
+        "amount": issued.get("amount"),
+    }
+
+
+def reject_refund_ticket(
+    desk: Any, ticket_id: str, reason: str
+) -> dict[str, Any]:
+    """Save the rejection reason as the staff reply and resolve the ticket."""
+    ticket = desk.get(ticket_id)
+    if ticket is None:
+        return {"ok": False, "error": "Ticket not found."}
+    reply_result = desk.reply(ticket_id, reason)
+    if not reply_result.get("ok"):
+        return {
+            "ok": False,
+            "error": reply_result.get("error", "Ticket reply failed."),
+        }
+    status_result = desk.set_status(ticket_id, "resolved")
+    if not status_result.get("ok"):
+        return {
+            "ok": False,
+            "error": status_result.get(
+                "error", "Ticket could not be resolved."
+            ),
+        }
+    return {"ok": True, "status": "resolved"}
