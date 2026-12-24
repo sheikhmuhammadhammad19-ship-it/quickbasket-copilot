@@ -14,12 +14,16 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
 from copilot.customer_agent import (
+    _customer_order_ids,
     build_customer_agent,
     chat_once,
     check_login,
     load_customers,
 )
 from copilot.logs import log_event
+from copilot.safety import mask_pii
+from copilot.tickets import REASONS, detect_handover
+from copilot.triage import safe_triage_message
 
 _WRONG_LOGIN_DETAIL = "Wrong customer ID or digits."
 _INVALID_TOKEN_DETAIL = "Invalid or missing session token."
@@ -91,16 +95,21 @@ def create_app(
             allow_headers=["*"],
         )
 
+    def resolve_model() -> Any:
+        """Return this app's chat model, creating the configured one once."""
+
+        if app.state.model is None:
+            from copilot.config import get_model
+
+            app.state.model = get_model()
+        return app.state.model
+
     def get_or_build_agent() -> Any:
         """Return this app's customer agent, building it once from settings."""
 
         if app.state.agent is not None:
             return app.state.agent
-        model = app.state.model
-        if model is None:
-            from copilot.config import get_model
-
-            model = get_model()
+        model = resolve_model()
         store = app.state.store
         if store is None:
             from copilot.store import Store
@@ -217,6 +226,74 @@ def create_app(
     ) -> dict[str, Any]:
         """Send one customer chat message and return the safe reply fields."""
 
+        thread_id = f"{session.customer_id}:{request.chat_id}"
+        pre_ticket: dict[str, str] | None = None
+        handover_reason = detect_handover(request.message)
+        if handover_reason is not None:
+            try:
+                desk = get_or_build_desk()
+                allowed_orders = _customer_order_ids(
+                    app.state.customers, session.customer_id
+                )
+                triage = safe_triage_message(
+                    request.message, resolve_model()
+                )
+                category = "other"
+                priority: str | None = None
+                order_id: str | None = None
+                summary = mask_pii(request.message).strip()[:200]
+                if not summary:
+                    summary = "Customer requested help."
+                if triage is not None:
+                    category = triage.category
+                    priority = triage.priority
+                    summary = triage.summary
+                    if triage.order_id and triage.order_id in allowed_orders:
+                        order_id = triage.order_id
+                created = desk.create(
+                    session.customer_id,
+                    handover_reason,
+                    summary,
+                    category=category,
+                    priority=priority,
+                    order_id=order_id,
+                    chat_summary=request.message,
+                )
+                if created.get("ok"):
+                    ticket_id = str(created["ticket_id"])
+                    status = str(created.get("status", "open"))
+                    pre_ticket = {
+                        "ticket_id": ticket_id,
+                        "status": status,
+                    }
+                    stored = desk.get(ticket_id)
+                    stored_priority = (
+                        stored.get("priority")
+                        if isinstance(stored, dict)
+                        else None
+                    )
+                    if not created.get("existing"):
+                        log_event(
+                            app.state.log_path,
+                            "ticket_created",
+                            customer_id=session.customer_id,
+                            thread_id=thread_id,
+                            ticket_id=ticket_id,
+                            reason=handover_reason,
+                            priority=stored_priority
+                            or priority
+                            or REASONS.get(handover_reason, "normal"),
+                        )
+                    log_event(
+                        app.state.log_path,
+                        "escalated",
+                        customer_id=session.customer_id,
+                        thread_id=thread_id,
+                        reason=handover_reason,
+                        ticket_id=ticket_id,
+                    )
+            except Exception:
+                pre_ticket = None
         try:
             result = chat_once(
                 get_or_build_agent(),
@@ -231,7 +308,7 @@ def create_app(
                 "ticket": None,
             }
         reply = result.get("reply", "")
-        ticket = result.get("ticket")
+        ticket = pre_ticket or result.get("ticket")
         if isinstance(ticket, dict) and ticket.get("ticket_id"):
             ticket_id = str(ticket["ticket_id"])
             status = str(ticket.get("status", "open"))

@@ -25,6 +25,7 @@ from langgraph.config import get_config
 from copilot.logs import log_event
 from copilot.safety import check_input
 from copilot.store import normalize_order_id
+from copilot.triage import safe_triage_message
 
 CUSTOMER_TOOL_NAMES = [
     "search_help",
@@ -138,6 +139,7 @@ def _build_tools(
     search: Any,
     customers: dict[str, dict[str, Any]],
     log_path: str | Path = "logs/copilot.jsonl",
+    model: Any = None,
 ) -> list[Any]:
     """Build the customer assistant's tools, reading identity from runtime."""
 
@@ -343,12 +345,27 @@ def _build_tools(
                     },
                     ensure_ascii=False,
                 )
+            ticket_summary = f"Refund review for order {normalized} item {sku}."
+            category = "refund"
+            priority: str | None = None
+            triage = safe_triage_message(
+                f"{ticket_summary} Reason: {reason}", model
+            )
+            if triage is not None:
+                category = triage.category
+                priority = triage.priority
+                ticket_summary = triage.summary
             ticket = desk.create(
                 customer_id,
                 "refund_review",
-                f"Refund review for order {normalized} item {sku}.",
-                category="refund",
+                ticket_summary,
+                category=category,
+                priority=priority,
                 order_id=normalized,
+                chat_summary=(
+                    f"Customer requested a refund for order {normalized} "
+                    f"item {sku} (reason: {reason})."
+                ),
                 refund={
                     "sku": sku,
                     "amount": amount,
@@ -405,17 +422,31 @@ def _build_tools(
                     ensure_ascii=False,
                 )
             customer_id = runtime.context.customer_id
+            allowed = _customer_order_ids(customers, customer_id)
             own_order_id: str | None = None
             if order_id is not None:
                 normalized = normalize_order_id(order_id)
-                allowed = _customer_order_ids(customers, customer_id)
                 if normalized is not None and normalized in allowed:
                     own_order_id = normalized
+            triage = safe_triage_message(summary, model)
+            category = "other"
+            priority: str | None = None
+            ticket_summary = summary
+            triaged_order_id: str | None = None
+            if triage is not None:
+                category = triage.category
+                priority = triage.priority
+                ticket_summary = triage.summary
+                if triage.order_id and triage.order_id in allowed:
+                    triaged_order_id = triage.order_id
             result = desk.create(
                 customer_id,
                 reason,
-                summary,
-                order_id=own_order_id,
+                ticket_summary,
+                category=category,
+                priority=priority,
+                order_id=own_order_id or triaged_order_id,
+                chat_summary=summary,
             )
             return json.dumps(result, ensure_ascii=False)
 
@@ -613,7 +644,9 @@ def build_customer_agent(
 
     if checkpointer is None:
         checkpointer = InMemorySaver()
-    tools = _build_tools(store, desk, search, customers, log_path=log_path)
+    tools = _build_tools(
+        store, desk, search, customers, log_path=log_path, model=model
+    )
     return create_agent(
         model,
         tools=tools,
