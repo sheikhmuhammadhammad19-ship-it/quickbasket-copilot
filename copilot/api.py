@@ -112,9 +112,15 @@ def create_app(
         model = resolve_model()
         store = app.state.store
         if store is None:
+            from copilot.config import store_today
             from copilot.store import Store
 
-            store = Store(data_dir="data")
+            store = Store(
+                data_dir="data",
+                today=store_today(),
+                db_path=os.getenv("DB_PATH", "db/quickbasket.db"),
+            )
+            app.state.store = store
         search = app.state.search
         if search is None:
             from copilot.config import get_embeddings, get_vector_client

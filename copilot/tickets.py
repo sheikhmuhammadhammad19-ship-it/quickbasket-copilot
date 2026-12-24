@@ -37,6 +37,7 @@ _PERSON_PHRASES: tuple[str, ...] = (
     "real person",
     "talk to someone",
     "talk to a person",
+    "to a person",
     "customer care",
     "manager",
     "agent se baat",
@@ -308,6 +309,25 @@ class TicketDesk:
                 "SELECT * FROM tickets WHERE ticket_id = ?", (ticket_id,)
             ).fetchone()
         return dict(row) if row is not None else None
+
+    def for_customer(self, customer_id: str) -> list[dict[str, Any]]:
+        """Return only a customer's visible ticket fields."""
+        with self._db() as conn:
+            rows = conn.execute(
+                "SELECT ticket_id, status, summary, order_id, staff_reply "
+                "FROM tickets WHERE customer_id = ? ORDER BY ticket_id",
+                (customer_id,),
+            ).fetchall()
+        return [
+            {
+                "ticket_id": row["ticket_id"],
+                "status": row["status"],
+                "summary": row["summary"],
+                "order_id": row["order_id"],
+                "staff_reply": row["staff_reply"],
+            }
+            for row in rows
+        ]
 
     def open_tickets(self) -> list[dict[str, Any]]:
         """Return tickets that are not resolved or closed, oldest first."""
