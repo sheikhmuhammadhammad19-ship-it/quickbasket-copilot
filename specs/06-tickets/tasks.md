@@ -4,7 +4,7 @@
 
 > Each task takes 30 minutes or less. Write tests before code. Tick [x] only when the check passes.
 
-- [ ] 1 (T1, X3) Write `test_T1_a`, `test_T1_b`, `test_X3_a`, `test_X3_b`, `test_X3_c` in `tests/test_tickets.py`, using temporary SQLite paths. | Files: tests/test_tickets.py | Done when: all five tests exist and fail because persistence is missing.
+- [x] 1 (T1, X3) Write `test_T1_a`, `test_T1_b`, `test_X3_a`, `test_X3_b`, `test_X3_c` in `tests/test_tickets.py`, using temporary SQLite paths. | Files: tests/test_tickets.py | Done when: all five tests exist and fail because persistence is missing.
 - [ ] 2 (T1, X3) Create the SQLite-backed ticket and store persistence foundation, tables and numbering; keep `db_path=None` in-memory. | Files: copilot/tickets.py, copilot/store.py | Done when: the five T1/X3 tests pass.
 - [ ] 3 (T2, T3) Write `test_T2_a` to `test_T2_c` and `test_T3_a` to `test_T3_c`. | Files: tests/test_tickets.py | Done when: all six tests exist and fail because fields and status rules are missing.
 - [ ] 4 (T2, T3) Implement T2 fields, summary and chat-summary validation and masking, timestamps, refund fields, `STATUSES`, `MOVES` and `set_status`. | Files: copilot/tickets.py | Done when: the six T2/T3 tests pass.
