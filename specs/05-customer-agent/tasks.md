@@ -41,3 +41,11 @@
 - [ ] 18 (A12-c, A12-d) Add masked chat and tool logs with customer ID, thread ID, status/duration and size limits; ensure tokens never appear. | Files: copilot/customer_agent.py, copilot/api.py | Done when: A12-c and A12-d pass.
 
 - [ ] 19 (A1 to A12) Run the focused new test files, then the full test suite offline, and update the spec status. | Files: specs/05-customer-agent/spec.md | Done when: all 47 new tests and all existing Phase 1 and Feature 4 tests pass, and the spec status is Done.
+
+- [ ] 20 (A5-g, A5-h) Write `test_A5g_everyday_reason_maps_to_r9` and `test_A5h_refund_order_check_then_request` in `tests/test_customer_agent.py` (red). | Files: tests/test_customer_agent.py | Done when: both tests exist and `uv run pytest tests/test_customer_agent.py -q -k "A5g or A5h"` runs and fails (red) before the instruction fix.
+
+- [ ] 21 (A5-g, A5-h) Fix the instructions in `copilot/customer_agent.py` (everyday reason mapping to one R9 reason and refund order, no `create_ticket` for refunds up to Rs 1,000, no "technical problem" unless a tool errors) (green). | Files: copilot/customer_agent.py | Done when: `uv run pytest tests/test_customer_agent.py -q -k "A5g or A5h"` passes.
+
+- [ ] 22 (A9, A11) Write tests covering A9 plain-text reply (no raw list, content blocks or signatures; sources and ticket only when returned by a tool) and A11 no false ticket/refund claim on tool or help failure (red). | Files: tests/test_customer_agent.py, tests/test_api.py | Done when: the new A9 and A11 tests exist and fail (red) before the code fix under `uv run pytest tests/test_customer_agent.py tests/test_api.py -q -k "A9 or A11"`.
+
+- [ ] 23 (A9, A11) Fix `chat_once` plain-text reply extraction, tool-returned sources/ticket handling, tool error handling and API reply fields so A9 and A11 hold (green). | Files: copilot/customer_agent.py, copilot/api.py | Done when: `uv run pytest tests/test_customer_agent.py tests/test_api.py -q -k "A9 or A11"` passes.

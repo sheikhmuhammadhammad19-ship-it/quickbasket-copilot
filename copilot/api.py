@@ -1,3 +1,4 @@
+
 """FastAPI backend for the QuickBasket customer assistant."""
 
 from __future__ import annotations
@@ -104,12 +105,25 @@ def create_app(
             app.state.model = get_model()
         return app.state.model
 
+    def get_or_build_desk() -> Any:
+        """Return this app's ticket desk, building the default if needed."""
+
+        if app.state.desk is None:
+            from copilot.tickets import TicketDesk
+
+            app.state.desk = TicketDesk(
+                db_path=os.getenv("DB_PATH", "db/quickbasket.db")
+            )
+        return app.state.desk
+
     def get_or_build_agent() -> Any:
         """Return this app's customer agent, building it once from settings."""
 
         if app.state.agent is not None:
             return app.state.agent
+
         model = resolve_model()
+
         store = app.state.store
         if store is None:
             from copilot.config import store_today
@@ -121,6 +135,7 @@ def create_app(
                 db_path=os.getenv("DB_PATH", "db/quickbasket.db"),
             )
             app.state.store = store
+
         search = app.state.search
         if search is None:
             from copilot.config import get_embeddings, get_vector_client
@@ -134,32 +149,25 @@ def create_app(
                 min_score = float(os.getenv("MIN_SCORE", "0.6"))
             except ValueError:
                 min_score = 0.6
+
             search = HelpSearch(
                 get_vector_client(),
                 get_embeddings(),
                 collection=collection,
                 min_score=min_score,
             )
+
+        desk = get_or_build_desk()
+
         app.state.agent = build_customer_agent(
             model,
             store,
-            app.state.desk,
+            desk,
             search,
             app.state.customers,
             log_path=app.state.log_path,
         )
         return app.state.agent
-
-    def get_or_build_desk() -> Any:
-        """Return this app's ticket desk, building the default if needed."""
-
-        if app.state.desk is None:
-            from copilot.tickets import TicketDesk
-
-            app.state.desk = TicketDesk(
-                db_path=os.getenv("DB_PATH", "db/quickbasket.db")
-            )
-        return app.state.desk
 
     bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -175,11 +183,20 @@ def create_app(
             or credentials.scheme.lower() != "bearer"
             or not credentials.credentials.strip()
         ):
-            raise HTTPException(status_code=401, detail=_INVALID_TOKEN_DETAIL)
+            raise HTTPException(
+                status_code=401,
+                detail=_INVALID_TOKEN_DETAIL,
+            )
+
         token = credentials.credentials.strip()
         customer_id = app.state.sessions.get(token) if token else None
+
         if not customer_id:
-            raise HTTPException(status_code=401, detail=_INVALID_TOKEN_DETAIL)
+            raise HTTPException(
+                status_code=401,
+                detail=_INVALID_TOKEN_DETAIL,
+            )
+
         return _Session(customer_id=customer_id, token=token)
 
     @app.get("/api/health")
@@ -199,8 +216,11 @@ def create_app(
         """Log in with customer ID and last four phone digits."""
 
         ok = check_login(
-            app.state.customers, request.customer_id, request.last4
+            app.state.customers,
+            request.customer_id,
+            request.last4,
         )
+
         log_event(
             app.state.log_path,
             "login",
@@ -208,11 +228,17 @@ def create_app(
             customer_id=request.customer_id,
             ok=ok,
         )
+
         if not ok:
-            raise HTTPException(status_code=401, detail=_WRONG_LOGIN_DETAIL)
+            raise HTTPException(
+                status_code=401,
+                detail=_WRONG_LOGIN_DETAIL,
+            )
+
         token = secrets.token_urlsafe(32)
         app.state.sessions[token] = request.customer_id
         customer = app.state.customers[request.customer_id]
+
         return {
             "token": token,
             "customer_id": request.customer_id,
@@ -220,7 +246,9 @@ def create_app(
         }
 
     @app.post("/api/logout")
-    def logout(session: _Session = Depends(require_session)) -> dict[str, bool]:
+    def logout(
+        session: _Session = Depends(require_session),
+    ) -> dict[str, bool]:
         """Invalidate the current session token."""
 
         app.state.sessions.pop(session.token, None)
@@ -228,34 +256,49 @@ def create_app(
 
     @app.post("/api/chat")
     def chat(
-        request: ChatRequest, session: _Session = Depends(require_session)
+        request: ChatRequest,
+        session: _Session = Depends(require_session),
     ) -> dict[str, Any]:
         """Send one customer chat message and return the safe reply fields."""
 
         thread_id = f"{session.customer_id}:{request.chat_id}"
         pre_ticket: dict[str, str] | None = None
+
         handover_reason = detect_handover(request.message)
+
         if handover_reason is not None:
             try:
                 desk = get_or_build_desk()
+
                 allowed_orders = _customer_order_ids(
-                    app.state.customers, session.customer_id
+                    app.state.customers,
+                    session.customer_id,
                 )
+
                 triage = safe_triage_message(
-                    request.message, resolve_model()
+                    request.message,
+                    resolve_model(),
                 )
+
                 category = "other"
                 priority: str | None = None
                 order_id: str | None = None
                 summary = mask_pii(request.message).strip()[:200]
+
                 if not summary:
                     summary = "Customer requested help."
+
                 if triage is not None:
                     category = triage.category
                     priority = triage.priority
                     summary = triage.summary
-                    if triage.order_id and triage.order_id in allowed_orders:
+
+                    if (
+                        triage.order_id
+                        and triage.order_id in allowed_orders
+                    ):
                         order_id = triage.order_id
+
                 created = desk.create(
                     session.customer_id,
                     handover_reason,
@@ -265,19 +308,23 @@ def create_app(
                     order_id=order_id,
                     chat_summary=request.message,
                 )
+
                 if created.get("ok"):
                     ticket_id = str(created["ticket_id"])
                     status = str(created.get("status", "open"))
+
                     pre_ticket = {
                         "ticket_id": ticket_id,
                         "status": status,
                     }
+
                     stored = desk.get(ticket_id)
                     stored_priority = (
                         stored.get("priority")
                         if isinstance(stored, dict)
                         else None
                     )
+
                     if not created.get("existing"):
                         log_event(
                             app.state.log_path,
@@ -286,10 +333,13 @@ def create_app(
                             thread_id=thread_id,
                             ticket_id=ticket_id,
                             reason=handover_reason,
-                            priority=stored_priority
-                            or priority
-                            or REASONS.get(handover_reason, "normal"),
+                            priority=(
+                                stored_priority
+                                or priority
+                                or REASONS.get(handover_reason, "normal")
+                            ),
                         )
+
                     log_event(
                         app.state.log_path,
                         "escalated",
@@ -298,8 +348,10 @@ def create_app(
                         reason=handover_reason,
                         ticket_id=ticket_id,
                     )
+
             except Exception:
                 pre_ticket = None
+
         try:
             result = chat_once(
                 get_or_build_agent(),
@@ -307,39 +359,91 @@ def create_app(
                 request.chat_id,
                 request.message,
             )
-        except Exception:
+        except Exception as exc:
+            print(
+                f"CHAT ERROR: {type(exc).__name__}: {exc}",
+                flush=True,
+            )
             result = {
                 "reply": _SAFE_ERROR_REPLY,
                 "sources": [],
                 "ticket": None,
             }
-        reply = result.get("reply", "")
-        ticket = pre_ticket or result.get("ticket")
+
+        raw_reply = result.get("reply", "")
+
+        if isinstance(raw_reply, str):
+            reply = raw_reply
+        elif isinstance(raw_reply, list):
+            reply = "".join(
+                block["text"]
+                for block in raw_reply
+                if (
+                    isinstance(block, dict)
+                    and block.get("type") == "text"
+                    and isinstance(block.get("text"), str)
+                )
+            )
+        else:
+            reply = ""
+
+        raw_sources = result.get("sources")
+        sources = (
+            [
+                source
+                for source in raw_sources
+                if isinstance(source, str) and source
+            ]
+            if isinstance(raw_sources, list)
+            else []
+        )
+
+        raw_ticket = (
+            pre_ticket
+            if pre_ticket is not None
+            else result.get("ticket")
+        )
+
+        ticket: dict[str, str] | None = None
+
+        if isinstance(raw_ticket, dict) and raw_ticket.get("ticket_id"):
+            ticket = {
+                "ticket_id": str(raw_ticket["ticket_id"]),
+                "status": str(raw_ticket.get("status", "open")),
+            }
+
         if isinstance(ticket, dict) and ticket.get("ticket_id"):
             ticket_id = str(ticket["ticket_id"])
             status = str(ticket.get("status", "open"))
+
             notice = (
                 f"Ticket {ticket_id} is {status}. "
                 "Our team replies within 24 hours."
             )
+
             if not (
                 ticket_id in reply
                 and "Our team replies within 24 hours." in reply
             ):
                 reply = f"{reply.rstrip()}\n\n{notice}".strip()
+
         return {
             "chat_id": request.chat_id,
             "reply": reply,
-            "sources": result.get("sources", []),
+            "sources": sources,
             "ticket": ticket,
         }
 
     @app.get("/api/tickets")
-    def list_tickets(session: _Session = Depends(require_session)) -> dict[str, Any]:
+    def list_tickets(
+        session: _Session = Depends(require_session),
+    ) -> dict[str, Any]:
         """List only the authenticated customer's own tickets."""
 
         return {
-            "tickets": get_or_build_desk().for_customer(session.customer_id)
+            "tickets": get_or_build_desk().for_customer(
+                session.customer_id
+            )
         }
 
     return app

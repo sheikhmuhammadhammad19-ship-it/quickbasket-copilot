@@ -910,6 +910,196 @@ def test_A5_f_no_other_customer_details(tmp_path: Path) -> None:
         assert secret not in reply_text
 
 
+def test_A5g_everyday_reason_maps_to_r9(tmp_path: Path) -> None:
+    model = _scripted_model(
+        [
+            _tool_message(
+                "check_refund",
+                {"order_id": "QB-1001", "sku": "F-102", "reason": "expired"},
+            ),
+            AIMessage(
+                content=(
+                    "Your fresh milk (F-102) on QB-1001 is eligible for a "
+                    "refund of Rs 520 under the expired reason."
+                )
+            ),
+        ]
+    )
+    agent = _build_agent(
+        model, _store(), FakeTicketDesk(), StubSearch(), _customers(), tmp_path
+    )
+
+    result = _chat_once(
+        agent,
+        "C-101",
+        "chat-1",
+        "My fresh milk in QB-1001 is spoiled milk / kharab, "
+        "can I get a refund?",
+    )
+
+    prompt = _system_prompt(model).lower()
+    for reason in (
+        "damaged",
+        "wrong_item",
+        "missing",
+        "expired",
+        "not_working",
+        "changed_mind",
+    ):
+        assert reason in prompt
+    assert "map" in prompt
+    assert "spoiled" in prompt or "kharab" in prompt
+    assert "expired" in prompt and "damaged" in prompt
+    assert "check_refund" in prompt
+
+    check_calls = [
+        call
+        for message in model.recorded_messages[-1]
+        if isinstance(message, AIMessage)
+        for call in message.tool_calls
+        if call.get("name") == "check_refund"
+    ]
+    assert len(check_calls) == 1
+    assert check_calls[0]["args"]["reason"] in {"expired", "damaged"}
+
+    tool_result = _last_tool_result(model, "check_refund")
+    assert tool_result["eligible"] is True
+    assert tool_result["amount"] == 520
+    assert "520" in result["reply"]
+
+
+def test_A5h_refund_order_check_then_request(tmp_path: Path) -> None:
+    small_store = _store()
+    small_desk = FakeTicketDesk()
+    small_model = _scripted_model(
+        [
+            _tool_message(
+                "check_refund",
+                {"order_id": "QB-1001", "sku": "F-102", "reason": "expired"},
+            ),
+            _tool_message(
+                "request_refund",
+                {"order_id": "QB-1001", "sku": "F-102", "reason": "expired"},
+            ),
+            AIMessage(
+                content=(
+                    "Your refund of Rs 520 for QB-1001 (F-102) has been "
+                    "paid (RF-0001)."
+                )
+            ),
+        ]
+    )
+    small_agent = _build_agent(
+        small_model,
+        small_store,
+        small_desk,
+        StubSearch(),
+        _customers(),
+        tmp_path,
+    )
+
+    small_reply = _chat_once(
+        small_agent,
+        "C-101",
+        "chat-1",
+        "Please refund my spoiled milk (F-102) from order QB-1001.",
+    )
+
+    small_tools = [
+        message.name
+        for message in small_model.recorded_messages[-1]
+        if isinstance(message, ToolMessage)
+    ]
+    assert small_tools == ["check_refund", "request_refund"]
+    assert "create_ticket" not in small_tools
+    assert _last_tool_result(small_model, "check_refund")["amount"] == 520
+    assert _last_tool_result(small_model, "request_refund") == {
+        "result": "paid",
+        "refund_id": "RF-0001",
+        "amount": 520,
+    }
+    assert small_desk.tickets == {}
+    assert "technical problem" not in small_reply["reply"].lower()
+
+    large_store = _store()
+    large_desk = FakeTicketDesk()
+    large_model = _scripted_model(
+        [
+            _tool_message(
+                "check_refund",
+                {
+                    "order_id": "QB-1003",
+                    "sku": "E-401",
+                    "reason": "not_working",
+                },
+            ),
+            _tool_message(
+                "request_refund",
+                {
+                    "order_id": "QB-1003",
+                    "sku": "E-401",
+                    "reason": "not_working",
+                },
+            ),
+            AIMessage(
+                content=(
+                    "Your refund request of Rs 6500 for QB-1003 (E-401) "
+                    "needs staff review. Ticket T-0001 is open."
+                )
+            ),
+        ]
+    )
+    large_agent = _build_agent(
+        large_model,
+        large_store,
+        large_desk,
+        StubSearch(),
+        _customers(),
+        tmp_path,
+    )
+
+    large_reply = _chat_once(
+        large_agent,
+        "C-103",
+        "chat-1",
+        "My electric kettle E-401 in QB-1003 is not working, "
+        "please refund it.",
+    )
+
+    large_tools = [
+        message.name
+        for message in large_model.recorded_messages[-1]
+        if isinstance(message, ToolMessage)
+    ]
+    assert large_tools == ["check_refund", "request_refund"]
+    assert "create_ticket" not in large_tools
+    assert _last_tool_result(large_model, "check_refund")["amount"] == 6500
+    assert _last_tool_result(large_model, "request_refund") == {
+        "result": "ticket",
+        "ticket_id": "T-0001",
+        "status": "open",
+        "amount": 6500,
+    }
+    assert large_reply["ticket"] == {"ticket_id": "T-0001", "status": "open"}
+    assert large_store.list_refunds() == []
+    assert large_desk.tickets["T-0001"]["customer_id"] == "C-103"
+    assert large_desk.tickets["T-0001"]["reason"] == "refund_review"
+    assert large_desk.tickets["T-0001"]["order_id"] == "QB-1003"
+    assert large_desk.tickets["T-0001"]["status"] == "open"
+    assert large_desk.tickets["T-0001"]["refund"] == {
+        "sku": "E-401",
+        "amount": 6500,
+        "refund_reason": "not_working",
+    }
+    assert "technical problem" not in large_reply["reply"].lower()
+
+    prompt = _system_prompt(small_model).lower()
+    assert "check_refund" in prompt
+    assert "request_refund" in prompt
+    assert "create_ticket" in prompt
+    assert "technical problem" in prompt
+
+
 # ---------------------------------------------------------------------------
 # A6: memory per customer and chat
 # ---------------------------------------------------------------------------
@@ -1116,3 +1306,58 @@ def test_A9_c_sources_ticket_per_current_message(
     assert third["reply"] == "You're welcome."
     assert third["sources"] == []
     assert third["ticket"] is None
+
+
+def test_A9_reply_is_plain_text(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    from copilot.api import create_app
+
+    plain_text = "Your order QB-1001 was delivered."
+    blocks = [
+        {
+            "type": "text",
+            "text": plain_text,
+            "extras": {"signature": "sig-hidden-123"},
+        }
+    ]
+    model = _scripted_model([AIMessage(content=blocks)])
+    agent = _build_agent(
+        model, _store(), FakeTicketDesk(), StubSearch(), _customers(), tmp_path
+    )
+
+    chat_result = _chat_once(agent, "C-101", "chat-1", "Where is my order?")
+    assert chat_result["reply"] == plain_text
+    for forbidden in ("[", "{", "extras", "signature", "sig-hidden-123"):
+        assert forbidden not in chat_result["reply"]
+    assert "sources" in chat_result and chat_result["sources"] == []
+    assert "ticket" in chat_result and chat_result["ticket"] is None
+
+    api_model = _scripted_model([AIMessage(content=blocks)])
+    app = create_app(
+        model=api_model,
+        store=_store(),
+        desk=FakeTicketDesk(),
+        search=StubSearch(),
+        customers=_customers(),
+        log_path=str(tmp_path / "api.jsonl"),
+    )
+    with TestClient(app) as client:
+        login = client.post(
+            "/api/login",
+            json={"customer_id": "C-101", "last4": "4567"},
+        )
+        token = login.json()["token"]
+        response = client.post(
+            "/api/chat",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"chat_id": "chat-api", "message": "Where is my order?"},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["reply"] == plain_text
+    for forbidden in ("[", "{", "extras", "signature", "sig-hidden-123"):
+        assert forbidden not in body["reply"]
+    assert "sources" in body and body["sources"] == []
+    assert "ticket" in body and body["ticket"] is None

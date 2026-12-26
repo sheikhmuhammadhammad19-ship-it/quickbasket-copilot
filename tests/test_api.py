@@ -872,6 +872,57 @@ def test_A11_b_tool_failure_returns_apology_not_500(
     assert health.json() == {"status": "ok"}
 
 
+def test_A11_tool_error_never_claims_ticket(tmp_path: Path) -> None:
+    class FailingDesk(FakeTicketDesk):
+        def create(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+            return {"ok": False, "error": "Ticket desk offline."}
+
+    store = _store()
+    desk = FailingDesk()
+    model = _scripted_model(
+        [
+            _tool_message(
+                "request_refund",
+                {
+                    "order_id": "QB-1003",
+                    "sku": "E-401",
+                    "reason": "not_working",
+                },
+            ),
+            AIMessage(
+                content="Your refund ticket created and refund was paid."
+            ),
+        ]
+    )
+    app = _create_app(tmp_path, model=model, store=store, desk=desk)
+
+    with TestClient(app) as client:
+        token = _login_token(client, "C-103", "6789")
+        response = client.post(
+            "/api/chat",
+            headers=_auth(token),
+            json={
+                "chat_id": "chat-1",
+                "message": "My kettle E-401 in QB-1003 is not working.",
+            },
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    reply_lower = body["reply"].lower()
+    assert body["ticket"] is None
+    assert desk.tickets == {}
+    assert store.list_refunds() == []
+    assert "sorry" in reply_lower or "apolog" in reply_lower
+    assert "ticket" in reply_lower
+    assert "would you like" in reply_lower or "offer" in reply_lower
+    assert "ticket created" not in reply_lower
+    assert "opened your ticket" not in reply_lower
+    assert "refund was paid" not in reply_lower
+    assert "refund has been paid" not in reply_lower
+    assert "refund is paid" not in reply_lower
+
+
 # ---------------------------------------------------------------------------
 # A12: logging
 # ---------------------------------------------------------------------------

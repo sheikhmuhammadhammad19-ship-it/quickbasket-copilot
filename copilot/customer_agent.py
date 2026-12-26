@@ -260,6 +260,10 @@ def _build_tools(
     ) -> str:
         """Check whether an item in the customer's own order can be refunded.
 
+        Always call this first for a refund request on an item in the
+        customer's own order, before calling request_refund or create_ticket
+        or promising anything about the refund.
+
         Args:
             order_id: The order ID to check.
             sku: SKU of the item line.
@@ -298,6 +302,12 @@ def _build_tools(
         runtime: ToolRuntime[CustomerContext],
     ) -> str:
         """Request a refund for an item in the customer's own order.
+
+        Call only after check_refund returns eligible true for the same
+        order_id, sku and reason. An eligible amount of Rs 1,000 or less is
+        paid at once. An eligible amount over Rs 1,000 is never paid here:
+        this tool creates the refund_review staff ticket itself, so never
+        call create_ticket for an eligible refund.
 
         Args:
             order_id: The order ID to refund.
@@ -444,9 +454,15 @@ def _build_tools(
     ) -> str:
         """Create a support ticket for the logged-in customer.
 
+        Do not use this for an eligible refund (request_refund creates any
+        refund_review ticket itself), for an ineligible refund with a clear
+        reason, or with reason refund_review. Only use create_ticket when
+        check_refund says the refund is not eligible for a reason that needs
+        staff, or for help not found, safety, legal or a request for a person.
+
         Args:
             summary: Short description of the problem.
-            reason: Why the ticket is needed.
+            reason: One of not_found, asked_for_human, safety or legal.
             order_id: Optional order ID the ticket concerns.
         """
 
@@ -563,8 +579,32 @@ Help answers:
 Orders and products:
 - Get every order fact from the tools. Never invent order status, dates,
   items, prices, fees, totals, refund details or ticket numbers.
-- Use check_refund before saying a refund is possible. Never promise a refund
-  that check_refund says is not eligible.
+
+Refunds:
+- Use only these six R9 refund reasons: damaged, wrong_item, missing, expired,
+  not_working, changed_mind. Map everyday words such as "spoiled", "kharab" or
+  "broken" to one of them (for example expired, damaged or not_working) before
+  calling check_refund. Never pass any other reason.
+- When a customer asks for a refund for an item in their own order, always
+  call check_refund for that order_id, sku and reason first. Never call
+  request_refund or create_ticket before check_refund has returned for the
+  same refund request. Never promise a refund that check_refund says is not
+  eligible.
+- If check_refund returns eligible true and amount Rs 1,000 or less, call
+  request_refund to pay it.
+- If check_refund returns eligible true and amount over Rs 1,000, call
+  request_refund: it creates the refund_review ticket for staff itself. Never
+  call create_ticket for an eligible refund and never use reason
+  refund_review on create_ticket.
+- If check_refund returns eligible false with a clear reason, explain that
+  exact reason and do not call request_refund. Use create_ticket only when
+  check_refund says the refund is not eligible for a reason that needs staff
+  (for example the order or item is not found, or the customer asks for a
+  person), with one of the allowed reasons not_found, asked_for_human,
+  safety or legal.
+- Never say "technical problem", "automated system unable to process" or
+  claim a system error unless a tool result actually returned an error. When
+  a refund is not eligible, say the real reason check_refund gave.
 
 Tickets and privacy:
 - Never reveal or discuss other customers' orders, tickets or personal
@@ -594,6 +634,44 @@ def _thread_id() -> str | None:
         return None
     value = configurable.get("thread_id")
     return str(value) if value is not None else None
+
+
+_SAFE_TOOL_ERROR_REPLY = (
+    "I'm sorry, something went wrong right now. Would you like me to create "
+    "a ticket for our team?"
+)
+_TICKET_CLAIM_RE = re.compile(
+    r"\b(?:"
+    r"(?<!no\s)(?<!not\s)ticket\s+(?:has\s+been\s+|was\s+|is\s+)?(?:created|opened|raised|submitted|logged)"
+    r"|(?<!not\s)(?<!never\s)(?:created|opened|raised|submitted|logged)\s+(?:a|your|the|an)\s+(?:(?:support|refund|review)\s+){0,2}ticket"
+    r")\b",
+    re.IGNORECASE,
+)
+_REFUND_PAID_CLAIM_RE = re.compile(
+    r"\b(?:"
+    r"(?<!no\s)(?<!not\s)refund\s+(?:has\s+been\s+|was\s+|is\s+)?(?:paid|issued|processed|completed|refunded)"
+    r"|(?<!not\s)(?<!never\s)(?:paid|issued|processed)\s+(?:your|the)\s+refund"
+    r")\b",
+    re.IGNORECASE,
+)
+_REFUND_PENDING_CLAIM_RE = re.compile(
+    r"\b(?<!no\s)(?<!not\s)refund\s+(?:is\s+|remains\s+)?pending\b",
+    re.IGNORECASE,
+)
+
+
+def _has_false_outcome_claim(
+    reply: str, *, ticket_created: bool, refund_paid: bool, refund_pending: bool
+) -> bool:
+    """Return True if the reply claims a ticket or refund outcome not backed by a tool."""
+
+    if not ticket_created and _TICKET_CLAIM_RE.search(reply):
+        return True
+    if not refund_paid and _REFUND_PAID_CLAIM_RE.search(reply):
+        return True
+    if not refund_pending and _REFUND_PENDING_CLAIM_RE.search(reply):
+        return True
+    return False
 
 
 def _message_text(content: Any) -> str:
@@ -765,19 +843,44 @@ def chat_once(
             isinstance(item, AIMessage)
             and not getattr(item, "tool_calls", None)
         ):
-            reply = _message_text(item.content)
+            content = item.content
+            if isinstance(content, str):
+                reply = content
+            elif isinstance(content, list):
+                reply = "".join(
+                    block["text"]
+                    for block in content
+                    if (
+                        isinstance(block, dict)
+                        and block.get("type") == "text"
+                        and isinstance(block.get("text"), str)
+                    )
+                )
+            else:
+                reply = ""
             break
     sources: list[str] = []
     ticket: dict[str, str] | None = None
+    ticket_created = False
+    refund_paid = False
+    refund_pending = False
+    tool_failed = False
     for item in messages:
         if getattr(item, "type", "") != "tool":
             continue
         name = getattr(item, "name", None)
         payload = _parse_tool_payload(getattr(item, "content", ""))
+        if isinstance(payload, dict) and (
+            payload.get("ok") is False or payload.get("error")
+        ):
+            tool_failed = True
         if name == "search_help" and isinstance(payload, dict):
-            if not payload.get("found"):
+            if payload.get("error") or payload.get("found") is not True:
                 continue
-            for result_item in payload.get("results", []):
+            results = payload.get("results")
+            if not isinstance(results, list):
+                continue
+            for result_item in results:
                 source = (
                     result_item.get("source")
                     if isinstance(result_item, dict)
@@ -791,16 +894,31 @@ def chat_once(
                     sources.append(source)
             continue
         if name == "create_ticket" and isinstance(payload, dict):
-            if payload.get("ok") and payload.get("ticket_id"):
+            if payload.get("ok") is True and payload.get("ticket_id"):
+                ticket_created = True
                 ticket = {
                     "ticket_id": str(payload["ticket_id"]),
                     "status": str(payload.get("status", "open")),
                 }
             continue
         if name == "request_refund" and isinstance(payload, dict):
-            if payload.get("result") == "ticket" and payload.get("ticket_id"):
+            result_kind = payload.get("result")
+            if result_kind == "paid" and payload.get("refund_id"):
+                refund_paid = True
+            elif result_kind == "ticket" and payload.get("ticket_id"):
+                ticket_created = True
+                refund_pending = True
                 ticket = {
                     "ticket_id": str(payload["ticket_id"]),
                     "status": str(payload.get("status", "open")),
                 }
+            elif result_kind == "refused":
+                tool_failed = True
+    if tool_failed or _has_false_outcome_claim(
+        reply,
+        ticket_created=ticket_created,
+        refund_paid=refund_paid,
+        refund_pending=refund_pending,
+    ):
+        reply = _SAFE_TOOL_ERROR_REPLY
     return {"reply": reply, "sources": sources, "ticket": ticket}
