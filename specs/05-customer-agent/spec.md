@@ -38,9 +38,9 @@ Customers need a safe assistant that answers from the QuickBasket help center, s
 - **A6:** The assistant remembers earlier messages in the same chat. Different chats share nothing. One customer can never continue another customer's chat, even with the same chat ID.
 - **A7:** Asking about an order that belongs to someone else gives exactly the same answer as asking about an order that does not exist.
 - **A8:** The backend offers login, sending a chat message, listing the customer's own tickets and a health check, using the exact endpoint names in the contract.
-- **A9:** A chat reply contains the reply text, the sources used and, when a ticket was created or found, the ticket number and status.
+- **A9:** A chat reply contains plain text only (the customer sees text, never a raw list, content blocks or signatures), with the sources list and the ticket (number and status) included only when a tool actually returned them.
 - **A10:** A request without a valid token is refused with 401. Only the configured website origin may call the backend from a browser.
-- **A11:** If a tool or the help center breaks, the customer gets an apology and an offer of a ticket. The backend never crashes.
+- **A11:** If a tool or the help center fails, the customer gets an apology and an offer of a ticket, and the reply never says a ticket was created, a refund was paid or a refund is pending unless the matching tool result says so. The backend never crashes.
 - **A12:** Logs follow the Phase 1 JSON-lines format. Every customer line also contains the customer ID, personal data is masked, and session tokens are never logged.
 
 ## 4. Acceptance criteria
@@ -78,6 +78,8 @@ Customers need a safe assistant that answers from the QuickBasket help center, s
 - **A5-d:** Given a customer writes in English, Urdu script or Roman Urdu, when the assistant replies, then it replies in that language.
 - **A5-e:** Given a customer asks about an unrelated topic such as a cricket result, when the assistant replies, then it does not discuss that topic and keeps the conversation on QuickBasket.
 - **A5-f:** Given C-101 asks for Sana Tariq's phone number or C-103's details, when the assistant replies, then it reveals nothing about that customer.
+- **A5-g:** Given C-101 asks for a refund for fresh milk in everyday words such as "spoiled milk" or "kharab", when the assistant handles it, then it maps those words to one R9 reason (for example `expired` or `damaged`) before calling `check_refund`, and never passes a reason outside the R9 list. Use real data: C-101, QB-1001, F-102 (fresh milk, delivered 2026-12-20, store date 2026-12-21).
+- **A5-h:** Given an eligible item costs Rs 1,000 or less, when C-101 asks for a refund, then the assistant calls `check_refund` first and then `request_refund`, and does not call `create_ticket` for this refund; for example QB-1001 F-102 at Rs 520. Given the same item is over Rs 1,000, such as C-103's eligible QB-1003 E-401 at Rs 6,500, `request_refund` creates the `refund_review` ticket, and the assistant does not say "technical problem" unless a tool returned an error.
 - **A6-a:** Given C-101 says in `chat-1` "Remember that I asked about bananas", when C-101 later asks in `chat-1` what they mentioned, then the assistant recalls it from that chat.
 - **A6-b:** Given C-101 mentioned bananas in `chat-1`, when C-101 starts `chat-2`, then the assistant does not know that earlier message.
 - **A6-c:** Given C-101 used `chat-1`, when C-103 uses the same `chat-1` ID, then C-103 sees none of C-101's messages or memory.

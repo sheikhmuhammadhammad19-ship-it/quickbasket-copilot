@@ -3,29 +3,42 @@
 - Plan: specs/06-tickets/plan.md
 
 > Each task takes 30 minutes or less. Write tests before code. Tick [x] only when the check passes.
+> Feature 5 ended at task 23; Feature 6 tasks restart at 1.
 
-- [ ] 1 (T1, X3) Write `test_T1_a`, `test_T1_b`, `test_X3_a`, `test_X3_b`, `test_X3_c` in `tests/test_tickets.py`, using temporary SQLite paths. | Files: tests/test_tickets.py | Done when: all five tests exist and fail because persistence is missing.
-- [ ] 2 (T1, X3) Create the SQLite-backed ticket and store persistence foundation, tables and numbering; keep `db_path=None` in-memory. | Files: copilot/tickets.py, copilot/store.py | Done when: the five T1/X3 tests pass.
-- [ ] 3 (T2, T3) Write `test_T2_a` to `test_T2_c` and `test_T3_a` to `test_T3_c`. | Files: tests/test_tickets.py | Done when: all six tests exist and fail because fields and status rules are missing.
-- [ ] 4 (T2, T3) Implement T2 fields, summary and chat-summary validation and masking, timestamps, refund fields, `STATUSES`, `MOVES` and `set_status`. | Files: copilot/tickets.py | Done when: the six T2/T3 tests pass.
-- [ ] 5 (T4, T5) Write `test_T4_a` to `test_T4_h` and `test_T5_a` to `test_T5_b`. | Files: tests/test_tickets.py | Done when: all ten tests exist and fail because handover detection is missing.
-- [ ] 6 (T4, T5) Implement `REASONS` and `detect_handover` with safety, legal and person order, whole-word R21/R22 matching and T5 phrases. | Files: copilot/tickets.py, copilot/triage.py | Done when: the ten T4/T5 tests pass.
-- [ ] 7 (X4, T6) Write `test_X4_a`, `test_X4_b` and `test_T6_a` to `test_T6_d` using scripted triage results and a failing triage fake. | Files: tests/test_tickets.py | Done when: all six tests exist and fail because triage is missing.
-- [ ] 8 (X4, T6) Implement `TicketTriage`, `apply_priority_rules`, `triage_message` and the fallback wrapper; merge triage priority with reason priority through `TicketDesk.create`. | Files: copilot/triage.py, copilot/tickets.py | Done when: the six X4/T6 tests pass.
-- [ ] 9 (T7) Write `test_T7_a` to `test_T7_e`. | Files: tests/test_tickets.py | Done when: all five tests exist and fail because duplicate merging is missing.
-- [ ] 10 (T7) Implement one-open-ticket lookup, note append, same-number return, priority raise and original-reason retention. | Files: copilot/tickets.py | Done when: the five T7 tests pass.
-- [ ] 11 (X2, T8) Write `test_X2_a` to `test_X2_c` and `test_T8_a` to `test_T8_f`, including Rs 1,000, temporary Rs 1,001 and the Phase 1 approval regression. | Files: tests/test_tickets.py | Done when: all nine tests exist and fail where refund persistence or flow is missing.
-- [ ] 12 (X2, T8) Add R13 to refund eligibility, persist refunds in `Store`, and update `request_refund` to follow ownership, eligibility, amount limit, then paid or triage-created ticket. | Files: copilot/store.py, copilot/customer_agent.py | Done when: the nine X2/T8 tests pass.
-- [ ] 13 (T9, T10) Write `test_T9_a`, `test_T9_b` and `test_T10_a` to `test_T10_c`. | Files: tests/test_tickets.py | Done when: all five tests exist and fail because customer-visible views or ticket notices are incomplete.
-- [ ] 14 (T4, T9, T10) Implement `for_customer` trimming, reply and tool ticket notice, and API pre-agent handover with triage and default DB-backed desk/store. | Files: copilot/tickets.py, copilot/customer_agent.py, copilot/api.py | Done when: the five T9/T10 tests and the API handover path pass.
-- [ ] 15 (T11) Write `test_T11_a` to `test_T11_f` for list order, full details, reply rules and status command. | Files: tests/test_tickets.py | Done when: all six tests exist and fail because desk operations are missing.
-- [ ] 16 (T11) Implement `open_tickets`, `get`, `reply` and wire `set_status`; enforce waiting, resolved and closed reply behavior. | Files: copilot/tickets.py | Done when: the six T11 a-f tests pass.
-- [ ] 17 (T11) Write `test_T11_g` to `test_T11_k` for approve, failed recheck, reject, double approval and unknown ticket. | Files: tests/test_tickets.py | Done when: all five tests exist and fail because approval and rejection are missing.
-- [ ] 18 (T11) Implement `approve_refund_ticket` and `reject_refund_ticket`; approval always calls `store.issue_refund` and only resolves on success. | Files: copilot/tickets.py | Done when: the five T11 g-k tests pass.
-- [ ] 19 (T12) Write `test_T12_a`, `test_T12_b` and `test_T12_d` with temporary log paths. | Files: tests/test_tickets.py | Done when: all three tests exist and fail because new events are missing.
-- [ ] 20 (T12) Emit `ticket_created`, `escalated`, `refund_ticket` and `refund_paid` from customer tools and the API chat handover, with masking and customer ID. | Files: copilot/customer_agent.py, copilot/api.py | Done when: the three T12 tests pass.
-- [ ] 21 (T13) Write `test_T13_a` to `test_T13_c`, including the customer tool list and absence of staff routes. | Files: tests/test_tickets.py | Done when: all three tests exist; confirm they pass only through the absence of any customer approval or status operation.
-- [ ] 22 (T13) Verify and harden the customer surface: exactly eight tools, no staff operation exposed, foreign ticket unchanged and hidden. | Files: copilot/customer_agent.py, copilot/api.py | Done when: the three T13 tests pass.
-- [ ] 23 (T11, T12) Write `test_T12_c_ticket_updated_and_staff_decision_logs` and terminal-command tests for listing, opening, replying, status change, approve and reject. | Files: tests/test_tickets.py | Done when: these tests exist and fail because the `staff` commands are missing.
-- [ ] 24 (T11, T12) Implement the staff terminal commands `staff tickets`, `ticket`, `reply`, `status`, `approve` and `reject` using the saved database; log updates and staff decisions. | Files: copilot/cli.py | Done when: T12-c passes and all staff command tests pass.
-- [ ] 25 (T1 to T13, X2 to X4) Run `uv run pytest`, confirm all Feature 6 tests and existing Phase 1/Feature 4/5 tests pass offline, check no data or secret changes, and set the spec status to Done. | Files: specs/06-tickets/spec.md | Done when: the full suite is green and all 64 criterion tests are present.
+- [ ] 1 (X3, T1) Write `test_X3_a`, `test_X3_b`, `test_T1_a`, `test_T1_b` in `tests/test_tickets.py` (red, 4 criteria). | Files: tests/test_tickets.py | Done when: all four exist and fail before SQLite persistence is present.
+
+- [ ] 2 (X3, T1) Implement `Store(db_path=...)` SQLite persistence in `copilot/store.py` and `TicketDesk(db_path=...)` schema/isolation in `copilot/tickets.py` (green). | Files: copilot/store.py, copilot/tickets.py | Done when: all four X3/T1 tests pass.
+
+- [ ] 3 (T2, T3) Write `test_T2_a`–`T2_c`, `test_T3_a`–`T3_c` in `tests/test_tickets.py` (red, 6 criteria). | Files: tests/test_tickets.py | Done when: all six exist and fail until fields and T3 moves are implemented.
+
+- [ ] 4 (T2, T3) Implement `STATUSES`, `MOVES`, `TicketDesk.create`, `get`, `set_status`, `add_note`, `for_customer`, and `open_tickets` in `copilot/tickets.py` (green). | Files: copilot/tickets.py | Done when: all six T2/T3 tests pass.
+
+- [ ] 5 (T4, T5, T6, T7, X4) Write `test_T4_a`–`T4_g` (incl. `test_T4_g_tool_error_ticket_on_customer_acceptance`), `test_T5_a`–`T5_b`, `test_T6_a`–`T6_b`, `test_T7_a`–`T7_c` (incl. `test_T7_b_duplicate_order_handover_raises_priority`), and `test_X4_a`–`X4_b` (red, 16 criteria). | Files: tests/test_tickets.py | Done when: all 16 exist and fail before handover/triage/duplicate logic is complete.
+
+- [ ] 6 (T4, T5, T6, T7, X4) Implement `REASONS`, `detect_handover`, duplicate merging with priority escalation, and triage fallback in `copilot/tickets.py` (green). | Files: copilot/tickets.py | Done when: all 16 T4, T5, T6, T7, and X4 tests pass.
+
+- [ ] 7 (X2, T8) Write `test_X2_a`–`X2_c` and `test_T8_a`–`T8_f` in `tests/test_tickets.py` (red, 9 criteria). | Files: tests/test_tickets.py | Done when: all nine exist and fail before refund routing matches T8/X2.
+
+- [ ] 8 (X2, T8, T10) Wire `request_refund`, `create_ticket`, and `check_my_tickets` in `copilot/customer_agent.py` with check → amount → paid/ticket order, triage fallback, and ownership checks (green). | Files: copilot/customer_agent.py | Done when: all nine X2/T8 tests pass and Phase 1 G8 remains unchanged.
+
+- [ ] 9 (T9, T10, T13) Write `test_T9_a`, `test_T10_a`, `test_T13_a`–`T13_c` in `tests/test_tickets.py` (red, 5 criteria). | Files: tests/test_tickets.py | Done when: all five exist and cover pre-agent handover, T9 notice, customer visibility, and authorization.
+
+- [ ] 10 (T9, T10, T13) Wire pre-agent `detect_handover`, T9 reply notice, and `GET /api/tickets` in `copilot/api.py` (green). | Files: copilot/api.py | Done when: all five T9, T10, and T13 tests pass.
+
+- [ ] 11 (T11) Write `test_T11_a`–`T11_i` (incl. `test_T11_f_approve_fails_recheck_stays_open_no_payment`, `test_T11_g_approve_reject_guards_refused`, `test_T11_i_reply_on_resolved_or_closed_refused`) in `tests/test_tickets.py` (red, 9 criteria). | Files: tests/test_tickets.py | Done when: all nine exist and cover all T11 desk behaviors and Section 7 guards.
+
+- [ ] 12 (T11) Implement `reply` guard, `open_tickets` ordering, `approve_refund_ticket`, and `reject_refund_ticket` in `copilot/tickets.py` (green). | Files: copilot/tickets.py | Done when: all nine T11 desk-level tests pass.
+
+- [ ] 13 (T11 — Staff CLI tests) Write `test_T11_cli_*` tests in `tests/test_tickets.py` (`test_T11_cli_tickets_order`, `test_T11_cli_ticket_details`, `test_T11_cli_reply_and_guards`, `test_T11_cli_status_moves`, `test_T11_cli_approve_and_reject`, `test_T11_cli_unknown_ticket`) (red). | Files: tests/test_tickets.py | Done when: all `test_T11_cli_*` tests exist and fail before the `staff` CLI commands are wired.
+
+- [ ] 14 (T11 — Staff desk CLI) Implement `staff tickets`, `staff ticket`, `staff reply`, `staff status`, `staff approve`, and `staff reject` commands in `copilot/cli.py` (green). | Files: copilot/cli.py | Done when: all `test_T11_cli_*` tests pass with clear errors on unknown IDs, disallowed moves, or refused replies/approvals/rejections.
+
+- [ ] 15 (T12) Write `test_T12_a_ticket_and_refund_log_events` in `tests/test_tickets.py` (red, 1 criterion — checks all five event names, owner `customer_id`, omitted `thread_id` on staff actions, masking, no tokens/keys). | Files: tests/test_tickets.py | Done when: `test_T12_a_ticket_and_refund_log_events` exists and fails if any event or field is missing.
+
+- [ ] 16 (T12 — `customer_agent`) Emit `refund_paid`, `refund_ticket`, `ticket_created`, and `escalated` log events with `customer_id` and `thread_id` in `copilot/customer_agent.py`. | Files: copilot/customer_agent.py | Done when: tool-level assertions in `test_T12_a_ticket_and_refund_log_events` pass with masked fields and no tokens/keys.
+
+- [ ] 17 (T12 — `api`) Emit `ticket_created` and `escalated` log events with `customer_id` and `thread_id` for pre-agent handover in `copilot/api.py`. | Files: copilot/api.py | Done when: API handover assertions in `test_T12_a_ticket_and_refund_log_events` pass with masked fields and no tokens/keys.
+
+- [ ] 18 (T12 — `cli`) Emit `ticket_updated` (and approve/reject decision details) with ticket owner's `customer_id` and `thread_id` omitted in `copilot/cli.py`. | Files: copilot/cli.py | Done when: `test_T12_a_ticket_and_refund_log_events` passes in full.
+
+- [ ] 19 (X2–X4, T1–T13) Run `uv run pytest tests/test_tickets.py -q`, then full offline `uv run pytest -q`, and mark spec status complete only when green. | Files: specs/06-tickets/spec.md | Done when: all 50 acceptance-criterion tests, all `test_T11_cli_*` tests, and all existing Phase 1, Feature 4, and Feature 5 tests pass offline.

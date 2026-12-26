@@ -54,12 +54,14 @@ Existing `knowledge.py`, `store.py`, `safety.py`, `logs.py` and `tests/fakes.py`
 | A3 | `CustomerContext`, tool wrappers, `build_customer_agent`, `chat_once`, `create_app` auth dependency | Resolve customer only from the token/session context |
 | A4 | `CUSTOMER_TOOL_NAMES`, the eight tools in `customer_agent.py`, `build_customer_agent` | Expose exactly eight tools and route to store/desk/search |
 | A5 | `build_customer_agent` instructions | Source-only help answers, not-found ticket offer, tool-only order facts, language and scope rules |
+| A5-g, A5-h | `copilot/customer_agent.py` instructions (`build_customer_agent` prompt and refund/ticket tool docstrings) | Map everyday refund words to one R9 reason before `check_refund`; enforce `check_refund` then `request_refund` order, no `create_ticket` for eligible refunds, and no "technical problem" wording unless a tool errors |
 | A6 | `build_customer_agent` checkpointer, `chat_once` | Thread key includes customer ID and chat ID |
 | A7 | `get_order`, `check_refund` tool guards, `chat_once` | Foreign orders use the same result as unknown orders |
 | A8 | `create_app` | Health, login, chat, logout and own-ticket list routes |
 | A9 | `chat_once`, `create_app` chat route | Collect the current reply, sources and ticket fields |
 | A10 | `create_app` auth dependency, CORS configuration, logout | 401 without a valid token; only the configured origin allowed |
 | A11 | Tool/search wrappers, agent error handling, `create_app` | Catch failures, return apology and ticket offer, never crash |
+| A9, A11 | `copilot/customer_agent.py` (`chat_once` reply text and ticket field, tool error handling), `copilot/api.py` (reply fields) | Plain-text reply only (no raw lists, content blocks or signatures); sources and ticket only when returned by a tool; on failure, apologise and offer a ticket with no false ticket or refund claim |
 | A12 | `create_app` logging and customer-agent tool/message logging | Required fields, `customer_id`, masking, no tokens |
 
 ## 5. Screens
@@ -99,7 +101,7 @@ All tests use scripted models, in-memory search, fake desks and `tmp_path` logs.
 | A12-c | `test_A12_c_chat_tool_logs_masked_and_bounded` | Message/tool logs are masked, bounded and record status/duration |
 | A12-d | `test_A12_d_tokens_never_appear_in_logs` | Issued and logged-out tokens never appear in logs |
 
-### `tests/test_customer_agent.py` — 23 tests
+### `tests/test_customer_agent.py` — 25 tests
 
 | Criterion | Test name | Checks |
 |---|---|---|
@@ -119,6 +121,8 @@ All tests use scripted models, in-memory search, fake desks and `tmp_path` logs.
 | A5-d | `test_A5_d_replies_in_customer_language` | English, Urdu and Roman Urdu instructions/path are covered |
 | A5-e | `test_A5_e_off_topic_stays_on_quickbasket` | Unrelated topic is not discussed |
 | A5-f | `test_A5_f_no_other_customer_details` | Another customer's phone/details are never revealed |
+| A5-g | `test_A5g_everyday_reason_maps_to_r9` | In `tests/test_customer_agent.py`: everyday refund words ("spoiled milk", "kharab") map to an R9 reason (`expired`/`damaged`) before `check_refund` on C-101 QB-1001 F-102 |
+| A5-h | `test_A5h_refund_order_check_then_request` | In `tests/test_customer_agent.py`: `check_refund` runs before `request_refund` with no `create_ticket` on Rs <= 1,000 (QB-1001 F-102), `refund_review` ticket via `request_refund` over Rs 1,000 (QB-1003 E-401), and no "technical problem" unless a tool errors |
 | A6-a | `test_A6_a_same_chat_remembers` | Earlier message is recalled in the same chat |
 | A6-b | `test_A6_b_different_chats_share_nothing` | A new chat does not see an earlier chat |
 | A6-c | `test_A6_c_same_chat_id_other_customer_isolated` | Same chat ID under another customer shares no memory |

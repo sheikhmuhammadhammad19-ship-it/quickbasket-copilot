@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
+from typing import Iterator
 
 from copilot.safety import mask_pii
 
@@ -76,15 +79,27 @@ def _load_json(path: Path) -> list[dict]:
 
 
 class Store:
-    """In-memory store for orders, products, refunds and tickets."""
+    """Store for orders, products, refunds and tickets.
 
-    def __init__(self, data_dir: str | Path = "data", today: str | None = None) -> None:
+    With ``db_path``, refunds and Phase 1 tickets are saved in that SQLite
+    file and loaded again by a new ``Store`` on the same file. Without it,
+    everything stays in memory as in Phase 1.
+    """
+
+    def __init__(
+        self,
+        data_dir: str | Path = "data",
+        today: str | None = None,
+        db_path: str | Path | None = None,
+    ) -> None:
         """Load the data files and set the store date."""
         if today is None:
             from copilot.config import store_today
 
             today = store_today()
         self.today = today
+        self.db_path: str | None = str(db_path) if db_path is not None else None
+        self._memory_conn: sqlite3.Connection | None = None
         self.refunds: list[dict] = []
         self.refunded_lines: set[tuple[str, str]] = set()
         self.next_refund = 1
@@ -128,6 +143,104 @@ class Store:
                 "total": raw_order["total"],
             }
             self.orders[order["order_id"]] = order
+
+        if self.db_path is not None:
+            self._load_persisted()
+
+    @staticmethod
+    def _create_schema(conn: sqlite3.Connection) -> None:
+        """Create the store's SQLite tables when they are missing."""
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS refunds (
+                refund_id TEXT PRIMARY KEY,
+                order_id TEXT NOT NULL,
+                sku TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                amount INTEGER NOT NULL,
+                UNIQUE (order_id, sku)
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS phase1_tickets (
+                ticket_id TEXT PRIMARY KEY,
+                summary TEXT NOT NULL,
+                category TEXT NOT NULL,
+                priority TEXT NOT NULL,
+                order_id TEXT
+            )
+            """
+        )
+
+    @contextmanager
+    def _db(self) -> Iterator[sqlite3.Connection]:
+        """Yield a SQLite connection for the configured database path."""
+        if self.db_path is None:
+            raise RuntimeError("Store has no database path.")
+        if self.db_path == ":memory:":
+            if self._memory_conn is None:
+                self._memory_conn = sqlite3.connect(
+                    ":memory:", check_same_thread=False
+                )
+                self._memory_conn.row_factory = sqlite3.Row
+                self._create_schema(self._memory_conn)
+                self._memory_conn.commit()
+            try:
+                yield self._memory_conn
+                self._memory_conn.commit()
+            except Exception:
+                self._memory_conn.rollback()
+                raise
+            return
+        path = Path(self.db_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(path), check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        try:
+            self._create_schema(conn)
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def _load_persisted(self) -> None:
+        """Load saved refunds and Phase 1 tickets and continue numbering."""
+        with self._db() as conn:
+            refund_rows = conn.execute(
+                "SELECT refund_id, order_id, sku, reason, amount "
+                "FROM refunds ORDER BY rowid"
+            ).fetchall()
+            ticket_rows = conn.execute(
+                "SELECT ticket_id, summary, category, priority, order_id "
+                "FROM phase1_tickets ORDER BY rowid"
+            ).fetchall()
+        self.refunds = [dict(row) for row in refund_rows]
+        self.refunded_lines = {
+            (refund["order_id"], refund["sku"].upper())
+            for refund in self.refunds
+        }
+        if self.refunds:
+            self.next_refund = (
+                max(
+                    int(refund["refund_id"].split("-")[-1])
+                    for refund in self.refunds
+                )
+                + 1
+            )
+        self.tickets = [dict(row) for row in ticket_rows]
+        if self.tickets:
+            self.next_ticket = (
+                max(
+                    int(ticket["ticket_id"].split("-")[-1])
+                    for ticket in self.tickets
+                )
+                + 1
+            )
 
     def get_order(self, order_id: str) -> dict | None:
         """Return a fresh copy of an order, or ``None`` if it does not exist."""
@@ -215,6 +328,14 @@ class Store:
         item, amount, message = self._validate_refund(order_id, sku, reason)
         if item is None:
             return {"eligible": False, "amount": 0, "message": message}
+        normalized_order_id = normalize_order_id(order_id)
+        line_key = (normalized_order_id, item["sku"].upper())
+        if line_key in self.refunded_lines:
+            return {
+                "eligible": False,
+                "amount": 0,
+                "message": "This item line has already been refunded.",
+            }
         return {"eligible": True, "amount": amount, "message": message}
 
     def issue_refund(self, order_id: str, sku: str, reason: str) -> dict:
@@ -236,6 +357,23 @@ class Store:
             "reason": normalized_reason,
             "amount": amount,
         }
+        if self.db_path is not None:
+            try:
+                with self._db() as conn:
+                    conn.execute(
+                        "INSERT INTO refunds "
+                        "(refund_id, order_id, sku, reason, amount) "
+                        "VALUES (?, ?, ?, ?, ?)",
+                        (
+                            refund["refund_id"],
+                            refund["order_id"],
+                            refund["sku"],
+                            refund["reason"],
+                            refund["amount"],
+                        ),
+                    )
+            except sqlite3.IntegrityError:
+                return {"ok": False, "error": "This item line has already been refunded."}
         self.refunds.append(refund)
         self.refunded_lines.add(line_key)
         self.next_refund += 1
@@ -273,15 +411,28 @@ class Store:
             if normalized_order_id is None or normalized_order_id not in self.orders:
                 return {"ok": False, "error": "Order not found."}
         ticket_id = f"T-{self.next_ticket:04d}"
-        self.tickets.append(
-            {
-                "ticket_id": ticket_id,
-                "summary": summary,
-                "category": normalized_category,
-                "priority": normalized_priority,
-                "order_id": normalized_order_id,
-            }
-        )
+        ticket = {
+            "ticket_id": ticket_id,
+            "summary": summary,
+            "category": normalized_category,
+            "priority": normalized_priority,
+            "order_id": normalized_order_id,
+        }
+        if self.db_path is not None:
+            with self._db() as conn:
+                conn.execute(
+                    "INSERT INTO phase1_tickets "
+                    "(ticket_id, summary, category, priority, order_id) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (
+                        ticket["ticket_id"],
+                        ticket["summary"],
+                        ticket["category"],
+                        ticket["priority"],
+                        ticket["order_id"],
+                    ),
+                )
+        self.tickets.append(ticket)
         self.next_ticket += 1
         return {"ok": True, "ticket_id": ticket_id}
 

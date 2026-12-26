@@ -53,6 +53,29 @@ def get_model() -> BaseChatModel:
         check_every_n_seconds=0.1,
         max_bucket_size=1,
     )
+
+    return init_chat_model(
+        model_name,
+        max_retries=1,
+        timeout=10,
+        rate_limiter=rate_limiter,
+    )
+    """Create the configured chat model with retries and rate limiting."""
+    load_dotenv()
+    _required_setting("GOOGLE_API_KEY")
+    model_name = _required_setting("MODEL")
+    if ":" not in model_name:
+        raise RuntimeError(
+            "MODEL must include its provider, for example "
+            "'google_genai:gemini-3.1-flash-lite'."
+        )
+
+    requests_per_minute = _requests_per_minute()
+    rate_limiter = InMemoryRateLimiter(
+        requests_per_second=requests_per_minute / 60.0,
+        check_every_n_seconds=0.1,
+        max_bucket_size=1,
+    )
     return init_chat_model(
         model_name,
         max_retries=3,
