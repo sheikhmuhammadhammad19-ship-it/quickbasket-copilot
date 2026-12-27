@@ -11,6 +11,7 @@ from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
@@ -82,6 +83,7 @@ def create_app(
     app.state.sessions: dict[str, str] = {}
     app.state.agent: Any | None = None
 
+    web_dir = Path(__file__).resolve().parents[1] / "web"
     configured_origin = (
         frontend_origin
         if frontend_origin is not None
@@ -210,6 +212,24 @@ def create_app(
         """Compatibility health route for platform health checks."""
 
         return health()
+
+    @app.get("/", include_in_schema=False)
+    def index() -> FileResponse:
+        """Serve the customer web chat page."""
+
+        return FileResponse(web_dir / "index.html")
+
+    @app.get("/app.js", include_in_schema=False)
+    def web_app_js() -> FileResponse:
+        """Serve the web chat JavaScript."""
+
+        return FileResponse(web_dir / "app.js")
+
+    @app.get("/styles.css", include_in_schema=False)
+    def web_styles_css() -> FileResponse:
+        """Serve the web chat stylesheet."""
+
+        return FileResponse(web_dir / "styles.css")
 
     @app.post("/api/login")
     def login(request: LoginRequest) -> dict[str, Any]:

@@ -1132,3 +1132,16 @@ def test_A12_d_tokens_never_appear_in_logs(tmp_path: Path) -> None:
     for token in (token_one, token_two):
         assert token not in raw
         assert token not in serialized
+
+
+def test_W8_root_serves_login_page(tmp_path: Path) -> None:
+    app = _create_app(tmp_path)
+
+    with TestClient(app) as client:
+        response = client.get("/")
+
+    assert response.status_code == 200
+    assert "text/html" in response.headers.get("content-type", "")
+    assert 'id="login-form"' in response.text
+    assert 'id="customer-id"' in response.text
+    assert 'id="last4"' in response.text
