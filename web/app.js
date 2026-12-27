@@ -46,6 +46,21 @@ function clearChatError() {
   chatError.textContent = "";
 }
 
+async function rateLimitMessage(response, fallback) {
+  if (response.status !== 429) {
+    return fallback;
+  }
+  try {
+    const body = await response.json();
+    if (typeof body.detail === "string" && body.detail.trim()) {
+      return body.detail.trim();
+    }
+  } catch (_error) {
+    // Use the fallback when the response body is not JSON.
+  }
+  return fallback;
+}
+
 function createChatId() {
   if (window.crypto && typeof window.crypto.randomUUID === "function") {
     return "chat-" + window.crypto.randomUUID();
@@ -229,7 +244,12 @@ loginForm.addEventListener("submit", async (event) => {
     }
 
     if (!response.ok) {
-      showLoginError("Something went wrong. Please try again.");
+      showLoginError(
+        await rateLimitMessage(
+          response,
+          "Something went wrong. Please try again."
+        )
+      );
       return;
     }
 
@@ -275,7 +295,12 @@ async function sendChatMessage(message) {
     }
 
     if (!response.ok) {
-      showChatError("Something went wrong. Please try again.");
+      showChatError(
+        await rateLimitMessage(
+          response,
+          "Something went wrong. Please try again."
+        )
+      );
       return;
     }
 

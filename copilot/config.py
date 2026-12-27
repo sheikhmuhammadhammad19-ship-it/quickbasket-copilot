@@ -13,6 +13,31 @@ from langchain_core.rate_limiters import InMemoryRateLimiter
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
 from qdrant_client import QdrantClient
 
+_SECRET_SETTING_NAMES = ("GOOGLE_API_KEY", "QDRANT_API_KEY")
+_REDACTED = "[REDACTED]"
+
+
+def secret_tokens() -> tuple[str, ...]:
+    """Return configured key values and key setting names for scrubbing."""
+
+    tokens = list(_SECRET_SETTING_NAMES)
+    for name in _SECRET_SETTING_NAMES:
+        value = os.getenv(name, "").strip()
+        if value:
+            tokens.append(value)
+    unique = {token for token in tokens if token}
+    return tuple(sorted(unique, key=len, reverse=True))
+
+
+def scrub_secrets(text: str) -> str:
+    """Replace configured key values and setting names with ``[REDACTED]``."""
+
+    if not isinstance(text, str) or not text:
+        return text
+    for token in secret_tokens():
+        text = text.replace(token, _REDACTED)
+    return text
+
 
 def _required_setting(name: str) -> str:
     """Return a required environment setting or raise a clear error."""
@@ -56,29 +81,8 @@ def get_model() -> BaseChatModel:
 
     return init_chat_model(
         model_name,
-        max_retries=1,
-        timeout=10,
-        rate_limiter=rate_limiter,
-    )
-    """Create the configured chat model with retries and rate limiting."""
-    load_dotenv()
-    _required_setting("GOOGLE_API_KEY")
-    model_name = _required_setting("MODEL")
-    if ":" not in model_name:
-        raise RuntimeError(
-            "MODEL must include its provider, for example "
-            "'google_genai:gemini-3.1-flash-lite'."
-        )
-
-    requests_per_minute = _requests_per_minute()
-    rate_limiter = InMemoryRateLimiter(
-        requests_per_second=requests_per_minute / 60.0,
-        check_every_n_seconds=0.1,
-        max_bucket_size=1,
-    )
-    return init_chat_model(
-        model_name,
         max_retries=3,
+        timeout=10,
         rate_limiter=rate_limiter,
     )
 

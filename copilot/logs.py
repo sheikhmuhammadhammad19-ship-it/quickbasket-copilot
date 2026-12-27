@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import json
-import os
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from copilot.config import secret_tokens
 from copilot.safety import mask_pii
 
 _MESSAGE_CHAR_LIMIT = 500
@@ -20,34 +20,30 @@ _TEXT_LIMITS = {
 }
 
 
-def _configured_api_key() -> str:
-    """Return the configured API key, if any, so it can be scrubbed."""
+def _sanitize_text(value: str, tokens: tuple[str, ...]) -> str:
+    """Mask personal data and remove configured key tokens from text."""
 
-    return os.getenv("GOOGLE_API_KEY", "").strip()
-
-
-def _sanitize_text(value: str, api_key: str) -> str:
-    """Mask personal data and remove the configured API key from text."""
-
-    text = value.replace(api_key, _REDACTED) if api_key else value
+    text = value
+    for token in tokens:
+        text = text.replace(token, _REDACTED)
     return mask_pii(text)
 
 
-def _sanitize_value(value: Any, api_key: str) -> Any:
+def _sanitize_value(value: Any, tokens: tuple[str, ...]) -> Any:
     """Recursively mask strings inside log fields, dictionaries and lists."""
 
     if isinstance(value, str):
-        return _sanitize_text(value, api_key)
+        return _sanitize_text(value, tokens)
     if isinstance(value, dict):
         return {
-            _sanitize_text(str(key), api_key): _sanitize_value(item, api_key)
+            _sanitize_text(str(key), tokens): _sanitize_value(item, tokens)
             for key, item in value.items()
         }
     if isinstance(value, (list, tuple)):
-        return [_sanitize_value(item, api_key) for item in value]
+        return [_sanitize_value(item, tokens) for item in value]
     if value is None or isinstance(value, (bool, int, float)):
         return value
-    return _sanitize_text(str(value), api_key)
+    return _sanitize_text(str(value), tokens)
 
 
 def log_event(
@@ -65,7 +61,7 @@ def log_event(
     created automatically.
     """
 
-    api_key = _configured_api_key()
+    tokens = secret_tokens()
     record: dict[str, Any] = {
         "time": datetime.now().isoformat(timespec="seconds"),
         "level": level,
@@ -74,7 +70,7 @@ def log_event(
     for key, value in fields.items():
         if key in {"time", "level", "event"}:
             continue
-        record[str(key)] = _sanitize_value(value, api_key)
+        record[str(key)] = _sanitize_value(value, tokens)
 
     limit = _TEXT_LIMITS.get(event)
     if limit is not None and isinstance(record.get("text"), str):

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,7 @@ from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
+from copilot.config import scrub_secrets
 from copilot.customer_agent import (
     _customer_order_ids,
     build_customer_agent,
@@ -33,6 +35,30 @@ _SAFE_ERROR_REPLY = (
     "I'm sorry, something went wrong right now. Would you like me to create "
     "a ticket for our team?"
 )
+_CHAT_RATE_LIMIT_DETAIL = (
+    "Too many messages in a short time. Please wait a few minutes and try again."
+)
+_LOGIN_LOCKED_DETAIL = (
+    "Too many wrong login attempts. Please wait 10 minutes and try again."
+)
+_TEN_MINUTES_SECONDS = 600.0
+_DEFAULT_MAX_MESSAGES = 20
+
+
+def _resolve_max_messages(max_messages: int | None) -> int:
+    """Return the per-10-minute chat limit from the argument or setting."""
+
+    if max_messages is not None:
+        return int(max_messages)
+    raw_value = (
+        os.getenv("MAX_MESSAGES_PER_10_MIN", "").strip()
+        or str(_DEFAULT_MAX_MESSAGES)
+    )
+    try:
+        value = int(raw_value)
+    except ValueError:
+        return _DEFAULT_MAX_MESSAGES
+    return value if value > 0 else _DEFAULT_MAX_MESSAGES
 
 
 class LoginRequest(BaseModel):
@@ -79,9 +105,12 @@ def create_app(
     )
     app.state.log_path = log_path
     app.state.frontend_origin = frontend_origin
-    app.state.max_messages = max_messages
+    app.state.max_messages = _resolve_max_messages(max_messages)
     app.state.sessions: dict[str, str] = {}
     app.state.agent: Any | None = None
+    app.state.chat_message_times: dict[str, list[float]] = {}
+    app.state.login_failures: dict[str, list[float]] = {}
+    app.state.login_locks: dict[str, float] = {}
 
     web_dir = Path(__file__).resolve().parents[1] / "web"
     configured_origin = (
@@ -235,33 +264,79 @@ def create_app(
     def login(request: LoginRequest) -> dict[str, Any]:
         """Log in with customer ID and last four phone digits."""
 
+        customer_id = request.customer_id
+        now = time.monotonic()
+        lock_until = app.state.login_locks.get(customer_id)
+        if lock_until is not None and now >= lock_until:
+            app.state.login_locks.pop(customer_id, None)
+            app.state.login_failures.pop(customer_id, None)
+            lock_until = None
+
+        if lock_until is not None:
+            log_event(
+                app.state.log_path,
+                "login",
+                level="WARNING",
+                customer_id=customer_id,
+                ok=False,
+            )
+            raise HTTPException(
+                status_code=429,
+                detail=_LOGIN_LOCKED_DETAIL,
+            )
+
         ok = check_login(
             app.state.customers,
-            request.customer_id,
+            customer_id,
             request.last4,
         )
 
-        log_event(
-            app.state.log_path,
-            "login",
-            level="INFO" if ok else "WARNING",
-            customer_id=request.customer_id,
-            ok=ok,
-        )
-
         if not ok:
+            cutoff = now - _TEN_MINUTES_SECONDS
+            attempts = [
+                timestamp
+                for timestamp in app.state.login_failures.get(customer_id, [])
+                if timestamp > cutoff
+            ]
+            attempts.append(now)
+            app.state.login_failures[customer_id] = attempts
+            log_event(
+                app.state.log_path,
+                "login",
+                level="WARNING",
+                customer_id=customer_id,
+                ok=False,
+            )
+            if len(attempts) >= 5:
+                app.state.login_locks[customer_id] = (
+                    now + _TEN_MINUTES_SECONDS
+                )
+                raise HTTPException(
+                    status_code=429,
+                    detail=_LOGIN_LOCKED_DETAIL,
+                )
             raise HTTPException(
                 status_code=401,
                 detail=_WRONG_LOGIN_DETAIL,
             )
 
+        app.state.login_failures.pop(customer_id, None)
+        app.state.login_locks.pop(customer_id, None)
+        log_event(
+            app.state.log_path,
+            "login",
+            level="INFO",
+            customer_id=customer_id,
+            ok=True,
+        )
+
         token = secrets.token_urlsafe(32)
-        app.state.sessions[token] = request.customer_id
-        customer = app.state.customers[request.customer_id]
+        app.state.sessions[token] = customer_id
+        customer = app.state.customers[customer_id]
 
         return {
             "token": token,
-            "customer_id": request.customer_id,
+            "customer_id": customer_id,
             "name": customer.get("name", ""),
         }
 
@@ -282,6 +357,30 @@ def create_app(
         """Send one customer chat message and return the safe reply fields."""
 
         thread_id = f"{session.customer_id}:{request.chat_id}"
+        now = time.monotonic()
+        cutoff = now - _TEN_MINUTES_SECONDS
+        timestamps = [
+            timestamp
+            for timestamp in app.state.chat_message_times.get(
+                session.customer_id, []
+            )
+            if timestamp > cutoff
+        ]
+        if len(timestamps) >= app.state.max_messages:
+            app.state.chat_message_times[session.customer_id] = timestamps
+            log_event(
+                app.state.log_path,
+                "rate_limited",
+                level="WARNING",
+                customer_id=session.customer_id,
+                thread_id=thread_id,
+            )
+            raise HTTPException(
+                status_code=429,
+                detail=_CHAT_RATE_LIMIT_DETAIL,
+            )
+        timestamps.append(now)
+        app.state.chat_message_times[session.customer_id] = timestamps
         pre_ticket: dict[str, str] | None = None
 
         handover_reason = detect_handover(request.message)
@@ -380,8 +479,9 @@ def create_app(
                 request.message,
             )
         except Exception as exc:
+            error_text = scrub_secrets(mask_pii(str(exc)))
             print(
-                f"CHAT ERROR: {type(exc).__name__}: {exc}",
+                f"CHAT ERROR: {type(exc).__name__}: {error_text}",
                 flush=True,
             )
             result = {
@@ -446,6 +546,9 @@ def create_app(
                 and "Our team replies within 24 hours." in reply
             ):
                 reply = f"{reply.rstrip()}\n\n{notice}".strip()
+
+        reply = scrub_secrets(reply)
+        sources = [scrub_secrets(source) for source in sources]
 
         return {
             "chat_id": request.chat_id,
