@@ -56,7 +56,7 @@ def get_model() -> BaseChatModel:
 
     return init_chat_model(
         model_name,
-        max_retries=1,
+        max_retries=3,
         timeout=10,
         rate_limiter=rate_limiter,
     )
